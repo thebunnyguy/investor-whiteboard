@@ -22,13 +22,22 @@ Once the six maps are drawn, the board is yours to work on:
 - **New results are reconciled, not redrawn.** When the company reports again, the assistant updates what the new document changes and tells you, in a line or two, what is materially different. Each figure remembers what it said before.
 - **Your view stays yours.** Tell it what you think ("I think margins will fall because of Chinese competition") and that becomes its own box, in your words. Later research is set beside it and never written over it; if the evidence goes against it, you are told so plainly.
 
-The whiteboard also does its own sums. The assistant puts figures into a **numbers table**, each with its unit, period and source, and the whiteboard, not the assistant, works out what follows:
+## The whiteboard's own sums
 
-- **Lines that test themselves.** A thing to watch gets a line ("profit below Rs 120 crore, two quarters running"). The board marks it clear, close, crossed or not enough data every time the numbers change, and says whether you or the assistant set it. A crossed line is reported. What to do about it is yours.
-- **Profit to cash.** A map of how much of the profit actually arrived as cash, what had to be spent first, what was left, and where it went.
-- **What the price needs.** Starting from today's share price: how fast must it grow, how much must it keep, and for how long, for that price to be earned? Every assumption is shown with who set it and why, and "what if" cases sit beside the baseline without changing it.
-- **Debt.** Each repayment set against what it could be paid with: cash on hand, then cash the business produces, then unused bank lines.
-- **New documents.** The board can watch the page where a company posts its results, and tell you and the assistant when something new appears. It watches only while it is open.
+The assistant puts figures into a **numbers table**, each with its unit, period and source. The whiteboard, not the assistant, does the arithmetic. Up to three more maps come from it. The whiteboard draws them itself and redraws them when the numbers change; nobody can edit them by hand.
+
+| Map | The question it answers |
+|---|---|
+| Profit to cash | How much of the profit turned into cash, and where did the cash go? |
+| What the price needs | What has to happen for today's share price to be earned? |
+| Debt | What does it owe, when is it due, and what can it pay with? (Drawn only when loans matter.) |
+
+- **What the price needs** starts from today's share price and works back. How fast must sales grow, how much of each sale must it keep, and for how long, for that price to be earned? Every assumption is shown with who set it and why. The board also says which assumption the answer leans on most. "What if" cases sit beside the answer without changing it.
+- **Profit to cash** follows one year's profit through to the cash that actually arrived, what had to be spent first, what was left, and where it went. Anything not found is left off and named, never guessed.
+- **Debt** sets each repayment against what it could be paid with: cash on hand first, then the cash the business produces, then unused bank lines. What is left over needs new borrowing.
+- **Lines that test themselves.** A thing worth watching gets a line, such as "profit below Rs 120 crore, two quarters running". Every time the numbers change, the board marks it clear, close, crossed or not enough data. A missing quarter is never counted as a pass. The board says whether you or the assistant set each line. Your own lines stay as you set them. A crossed line is reported as a fact; what to do about it is up to you.
+- **New documents.** The board can watch the page where a company posts its results and tell you and the assistant when something new appears. It watches only while it is open.
+- **Numbers** (a button on the board) shows every figure behind the sums, with its period and the document it came from, and every assumption, with who set it and why.
 
 It is for understanding a business. It never tells you to buy or sell, never gives a price target, and never says what a share is worth. The price map runs one way only: from the price to what the business must do to earn it.
 
@@ -102,6 +111,7 @@ Say what you want:
 - "What is the share price already expecting?", "What if margins stop improving?"
 - "Is the profit turning into cash?", "When does its debt fall due?"
 - "Tell me if margins drop below 35 for two quarters" (kept as your own line, and tested every time results come in)
+- "Watch for new results", "Stop watching"
 - "Undo that", "Go back to how the supply map was this morning"
 - "Listen to the whiteboard" (so you can ask from the board itself)
 - "Show me a sample" (draws a made-up company; nothing is saved)
@@ -114,19 +124,39 @@ The question box on the board sends your question to the assistant session that 
 
 The board cannot start an assistant by itself: a Claude Code or Codex session has to be open.
 
+### What the buttons do
+
+- **Walk me through it**: the map explained step by step.
+- **Key**: what the shapes and colours mean.
+- **Sources**: every document the board rests on, with its date.
+- **Numbers**: the figures and assumptions behind the whiteboard's own sums.
+- **Checks**: what was checked automatically. This covers figures that disagree, money that does not add up, where each line being watched stands, facts getting old, and any new document that has turned up. The number on the button counts what needs a look.
+- **History**: every change, with a way to put any earlier version back. Maps the whiteboard draws itself follow the numbers, so they have no "put back".
+- **Draw again**: watch the map being drawn again.
+
+## Limits
+
+- It watches for new documents only while the board is open. It is not an alert service.
+- Your own lines and your price assumptions belong to one board. Your views come back when a company is drawn afresh; your lines and price assumptions do not yet.
+- A map the whiteboard drew itself cannot yet be taken off a board.
+- The price map shows one way the price could be earned, under assumptions you can see. It is not a forecast. On purpose, it never gives a value for a share, a price target or advice.
+
 ## How it works
 
 ```
 you ── prompt ──▶ Claude Code or Codex ── wb.mjs ──▶ local server ── live ──▶ whiteboard page
-                        │                                  │
+                        │                             │       │
+                        │                             │       └── reads ──▶ results pages you asked it to watch
                         └── reads and adds to ────▶ ~/.investor-whiteboard (memory, saved boards)
 ```
 
 - `skills/whiteboard/SKILL.md` tells the assistant what to look up, what each map must show, and how to say it in everyday words. `references/maps.md`, `references/format.md` and `references/sources.md` have the detail.
 - `scripts/wb.mjs` is the one tool the assistant uses. It checks every map and every edit before it is drawn (short labels, a walk-through, a source for every figure, money figures resting on the company's own numbers) and tells the assistant exactly what to fix. `wb help` lists its commands.
 - `scripts/server.mjs` holds the board, keeps every earlier version, runs the evidence checks after each change, and pushes each change to the page as it happens. It also holds your questions until an assistant picks them up.
+- `scripts/lib/change.mjs` changes a board that is already drawn: partial edits, the earlier versions, the evidence checks, answers pinned to the board, and bringing new documents in.
 - Where the figures come from: the company's filings and its own results first. For Indian companies the assistant starts from the company's Screener page; for US companies from its SEC filings and results release. News alone cannot back a money figure.
 - `scripts/lib/sums.mjs` is the arithmetic: the numbers table, the lines being watched, profit against cash, what the price needs, and debt. `scripts/lib/draw.mjs` turns the results into the three maps the whiteboard draws itself. The assistant cannot write, edit or undo those maps; it can only change the numbers and the assumptions.
+- `scripts/lib/watch.mjs` reads the pages a board watches and spots links that were not there before.
 - `assets/` is the page: plain HTML, CSS and JavaScript with no libraries, so it works offline.
 
 ## What it remembers
@@ -137,7 +167,7 @@ One folder, `~/.investor-whiteboard`, shared by Claude Code and Codex:
 - `history.jsonl`: which companies were explained, and when.
 - `asked.jsonl`: what you asked on the board, in your words, so answers and examples fit how you think.
 - `views.json`: your own views on each company, exactly as you stated them.
-- `boards/`: every board and every earlier version of its maps, so an old one can be put back on the wall.
+- `boards/`: every board, with every earlier version of its maps, its numbers table, the lines being watched (yours marked as yours), the assumptions and "what if" cases on its price map, and the pages it watches. Any board can be put back on the wall.
 
 It does not record what you own or anything about your money.
 
@@ -157,7 +187,7 @@ It does not record what you own or anything about your money.
 npm test
 ```
 
-runs the checks (rules, edits and versions, evidence checks, reconciliation, your-view protection, layout, server, chat, memory). To watch a made-up company being drawn (it is not saved or remembered):
+runs the checks: map rules, edits and versions, evidence checks, reconciliation, protection for your views and lines, the numbers table, lines being watched, profit to cash, what the price needs (each answer is fed back into the sum to confirm it gives today's price), debt, watching pages, layout, the server, chat and memory. Every figure in the tests belongs to a made-up company. To watch that company being drawn (it is not saved or remembered):
 
 ```bash
 npm run demo
