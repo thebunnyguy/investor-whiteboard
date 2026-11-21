@@ -24,7 +24,7 @@ function neighbours(nodes, edges) {
  * nodes: [{ id, col, h }] in the order the assistant listed them. Returns each box's top-left
  * corner and size, the x of every column, and the bounds of the whole map.
  */
-export function layoutColumns(nodes, edges, columns = []) {
+export function layoutColumns(nodes, edges, columns = [], keep = null) {
   const cols = [...new Set(nodes.map((n) => n.col))].sort((a, b) => a - b);
   const colAt = new Map(cols.map((c, i) => [c, i]));
   const byCol = cols.map(() => []);
@@ -80,11 +80,58 @@ export function layoutColumns(nodes, edges, columns = []) {
   const bounds = boundsOf(pos, heads.length ? -64 : 0);
   // Two boxes in one column are joined by a link that loops out to the right, so it needs room there.
   if (edges.some((e) => pos[e.from] && pos[e.to] && pos[e.from].x === pos[e.to].x)) bounds.x1 += 84;
-  return { pos, heads, labels: [], bounds };
+  return settle({ pos, heads, labels: [], bounds }, nodes, edges, keep, 'columns');
+}
+
+const overlaps = (a, b, pad) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad;
+
+/**
+ * Keeps boxes where they already are. `keep` is { id: { x, y } } for boxes that were placed
+ * before: they stay put, so a map that is edited doesn't rearrange itself. A new box goes into its
+ * own column, as near as it can get to the boxes it is linked to without covering anything. When
+ * the columns themselves have changed (most kept boxes would no longer be in their column), the
+ * fresh layout is used instead: the flow has changed, so the picture should too.
+ */
+export function settle(lay, nodes, edges, keep, kind) {
+  const kept = keep ? nodes.filter((n) => keep[n.id] && Number.isFinite(keep[n.id].x) && Number.isFinite(keep[n.id].y)) : [];
+  if (!kept.length) return lay;
+  const fresh = lay.pos;
+  if (kind === 'columns' && kept.filter((n) => Math.abs(keep[n.id].x - fresh[n.id].x) > 1).length > kept.length / 2) return lay;
+  const pos = {};
+  for (const n of kept) pos[n.id] = { ...fresh[n.id], x: keep[n.id].x, y: keep[n.id].y };
+  const dy = mean(kept.map((n) => keep[n.id].y - fresh[n.id].y));
+  const dx = kind === 'hub' ? mean(kept.map((n) => keep[n.id].x - fresh[n.id].x)) : 0;
+  const nb = neighbours(nodes, edges);
+  const added = nodes.filter((n) => !pos[n.id]);
+  const want = (n) => {
+    const near = nb.get(n.id).filter((id) => pos[id]);
+    return kind === 'columns' && near.length ? mean(near.map((id) => pos[id].y + pos[id].h / 2)) - n.h / 2 : fresh[n.id].y + dy;
+  };
+  for (const n of added.sort((a, b) => want(a) - want(b))) {
+    const box = { ...fresh[n.id], x: fresh[n.id].x + dx, y: want(n) };
+    const placed = Object.values(pos);
+    const free = (y) => (kind !== 'columns' || y >= 0) && !placed.some((b) => overlaps({ ...box, y }, b, GAP_Y - 1));
+    const tries = [box.y, ...placed.filter((b) => b.x < box.x + box.w && box.x < b.x + b.w).flatMap((b) => [b.y + b.h + GAP_Y, b.y - box.h - GAP_Y])];
+    const ok = tries.filter(free).sort((a, b) => Math.abs(a - box.y) - Math.abs(b - box.y))[0];
+    box.y = Math.round(ok !== undefined ? ok : Math.max(...placed.map((b) => b.y + b.h)) + GAP_Y);
+    box.x = Math.round(box.x);
+    pos[n.id] = box;
+  }
+  // A kept box that has grown taller (more words) pushes what is under it down, just enough.
+  const order = Object.values(pos).sort((a, b) => a.y - b.y);
+  for (let i = 0; i < order.length; i++) for (let j = i + 1; j < order.length; j++) {
+    const a = order[i];
+    const b = order[j];
+    if (a.x < b.x + b.w && b.x < a.x + a.w && b.y < a.y + a.h + 10) b.y = a.y + a.h + GAP_Y;
+  }
+  const bounds = boundsOf(pos, lay.heads.length ? -64 : 0);
+  if (kind === 'columns' && edges.some((e) => pos[e.from] && pos[e.to] && pos[e.from].x === pos[e.to].x)) bounds.x1 += 84;
+  for (const l of lay.labels) { bounds.x0 = Math.min(bounds.x0, l.x - 160); bounds.x1 = Math.max(bounds.x1, l.x + 160); bounds.y0 = Math.min(bounds.y0, l.y - 16); bounds.y1 = Math.max(bounds.y1, l.y + 16); }
+  return { pos, heads: lay.heads, labels: lay.labels, bounds };
 }
 
 /** nodes: [{ id, h, center, group }]. The centre box is the hub; the rest sit on an oval, grouped. */
-export function layoutHub(nodes) {
+export function layoutHub(nodes, keep = null) {
   const hub = nodes.find((n) => n.center) || nodes[0];
   const groups = [];
   for (const n of nodes) if (n !== hub && !groups.includes(n.group || '')) groups.push(n.group || '');
@@ -113,7 +160,7 @@ export function layoutHub(nodes) {
     const [x0, x1] = l.align === 'center' ? [l.x - w / 2, l.x + w / 2] : l.align === 'left' ? [l.x, l.x + w] : [l.x - w, l.x];
     b.x0 = Math.min(b.x0, x0); b.x1 = Math.max(b.x1, x1); b.y0 = Math.min(b.y0, l.y - 16); b.y1 = Math.max(b.y1, l.y + 16);
   }
-  return { pos, heads: [], labels, bounds: b };
+  return settle({ pos, heads: [], labels, bounds: b }, nodes, [], keep, 'hub');
 }
 
 export function boundsOf(pos, topPad = 0) {

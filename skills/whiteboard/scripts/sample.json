@@ -23,7 +23,7 @@
           "title": "Brightleaf annual report 2025 (sample)",
           "publisher": "Brightleaf Tea",
           "date": "2025-06-30",
-          "url": "https://example.com/brightleaf-annual-report-2025"
+          "url": "https://example.com/brightleaf-annual-report-2025", "type": "company"
         }
       ],
       "nodes": [

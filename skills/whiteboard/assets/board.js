@@ -1,6 +1,7 @@
 // The whiteboard page. It shows whatever the server holds and draws each new map as it
 // arrives: boxes appear one at a time and every link is drawn from one box to the next.
-// The page only reads. Nothing typed or clicked here changes the board on the server.
+// The page never writes a map. What it can send is small: a question for the assistant, where
+// a box was dragged to, "put that earlier version back", and "clear this answer".
 //
 // Everything that comes from the assistant is put on the page as plain text, never as markup.
 import { boundsOf, buildOrder, layoutColumns, layoutHub, routeColumns, routeHub } from '/layout.js';
@@ -26,10 +27,13 @@ const S = {
   fresh: new Set(), // maps drawn while the reader was looking at another one
   moved: new Map(), // boxes the reader dragged, per map
   cam: { x: 0, y: 0, z: 1 },
-  sel: null, hover: null, walk: null, build: null
+  sel: null, hover: null, walk: null, build: null,
+  page: '', checks: null, history: [], listening: false, sourceTypes: {}, standings: {},
+  sums: null, // the numbers table and the assumptions, put into words by the server
+  seen: {} // per map, the time of the last change the reader has already looked at
 };
 /** What is on the board right now. */
-const V = { map: null, pos: {}, bounds: null, boxes: new Map(), links: new Map() };
+const V = { map: null, pos: {}, bounds: null, boxes: new Map(), links: new Map(), notes: new Map() };
 
 const currentMap = () => (S.board ? S.board.maps.find((m) => m.id === S.mapId) || null : null);
 const who = () => S.agentName || 'your assistant';
@@ -39,11 +43,49 @@ const who = () => S.agentName || 'your assistant';
 async function fetchState() {
   const d = await (await fetch('/api/state', { cache: 'no-store' })).json();
   S.kinds = d.kinds; S.edgeKinds = d.edgeKinds; S.basis = d.basis; S.baseMaps = d.baseMaps;
+  S.page = d.page; S.sourceTypes = d.sourceTypes; S.standings = d.standings;
   return d;
 }
 
+/** Things that ride along with most messages from the server. */
+function take(d) {
+  if ('checks' in d) S.checks = d.checks;
+  if (d.history) S.history = d.history;
+  if ('listening' in d) S.listening = d.listening;
+  if (d.views && S.board) S.board.views = d.views;
+  if ('sumsView' in d) S.sums = d.sumsView;
+  // The numbers table and everything that rests on it travel together.
+  if (S.board) for (const k of ['figures', 'lines', 'assume', 'whatifs', 'peers', 'debt']) if (k in d) S.board[k] = d[k];
+}
+
+const LINE_WORDS = { clear: 'Line clear', close: 'Close to the line', crossed: 'Line crossed', short: 'Line: not enough data' };
+/** The line being watched on a box of the map on screen, with where it stands, or null. */
+const lineOf = (n) => (S.checks && S.checks.lines ? S.checks.lines.find((l) => l.map === S.mapId && l.node === n.id) || null : null);
+const isTool = (mapId) => !!(S.board && S.board.maps.find((m) => m.id === mapId)?.tool);
+
+/** The few things the page may ask the server to do. */
+async function post(op, body = {}) {
+  try {
+    const r = await fetch('/api/page', { method: 'POST', headers: { 'content-type': 'application/json', 'x-whiteboard-page': S.page }, body: JSON.stringify({ op, ...body }) });
+    return await r.json();
+  } catch { return { ok: false, errors: ['The whiteboard is not answering.'] }; }
+}
+
+// Which changes the reader has already looked at is remembered in this browser only.
+const seenKey = () => `whiteboard-seen-${S.board ? S.board.id : ''}`;
+function loadSeen() { try { S.seen = JSON.parse(localStorage.getItem(seenKey()) || '{}') || {}; } catch { S.seen = {}; } }
+function markSeen(id) {
+  const m = S.board && S.board.maps.find((x) => x.id === id);
+  if (!m || !m.changed) return;
+  S.seen[id] = m.changed.at;
+  try { localStorage.setItem(seenKey(), JSON.stringify(S.seen)); } catch { /* private window: kept for this visit only */ }
+}
+/** What the last change to a map touched, if the reader hasn't looked at it yet. */
+const freshChange = (m) => (m && S.board.done && m.changed && m.changed.at > (S.seen[m.id] || '') ? m.changed : null);
+
 function setBoard(d) {
   S.board = d.board; S.agentName = d.agentName; S.seq = d.seq;
+  take(d); loadSeen(); hideChange();
   S.fresh.clear(); S.moved.clear(); S.follow = true; S.sel = null; S.hover = null;
   endWalk(true); closePanel(true);
   S.mapId = S.board && S.board.maps.length ? S.board.maps[0].id : null;
@@ -58,6 +100,7 @@ async function resync() {
   if (!S.board || !d.board || S.board.id !== d.board.id) return setBoard(d);
   const keep = S.mapId;
   S.board = d.board; S.agentName = d.agentName; S.seq = d.seq;
+  take(d);
   S.mapId = S.board.maps.some((m) => m.id === keep) ? keep : S.board.maps[0]?.id ?? null;
   chrome();
   return draw(false);
@@ -66,27 +109,60 @@ async function resync() {
 function onMap(d) {
   if (!S.board) return resync();
   S.seq = d.seq;
+  take(d);
   const at = S.board.maps.findIndex((m) => m.id === d.map.id);
   if (at >= 0) S.board.maps[at] = d.map; else S.board.maps.push(d.map);
   S.board.maps.sort((a, b) => d.order.indexOf(a.id) - d.order.indexOf(b.id));
   S.board.sources = d.sources;
-  S.board.done = false;
   S.moved.delete(d.map.id);
-  // A new map takes the screen while the reader is following along. A map that was only
-  // sent again (say, with figures added) redraws where it is if it is on screen, and otherwise
-  // just gets a dot on its tab: it must not pull the reader away from the map they are reading.
-  const onScreen = S.mapId === d.map.id || !S.mapId;
-  if (onScreen || (S.follow && !d.replaced)) {
+  if (d.replaced && d.summary && S.board.done) { offered = `${d.map.id}@${d.map.changed ? d.map.changed.at : ''}`; showChange(d.summary, d.map.id); }
+  // A map that is on screen and only changed is updated where it stands: nothing moves, and
+  // only what is new gets drawn. A brand-new map takes the screen while the reader is following
+  // along. Anything else just gets a dot on its tab, so the reader is never pulled away.
+  if (S.mapId === d.map.id && d.replaced) {
+    chrome();
+    if (document.hidden) { S.fresh.add(d.map.id); return draw(false, true); }
+    return redraw();
+  }
+  if (!S.mapId || (S.follow && !d.replaced)) {
     S.mapId = d.map.id; S.sel = null;
     endWalk(true); closePanel(true);
-    // If nobody is looking at the page right now (the investor is typing to the assistant),
-    // the drawing is kept for when they come back instead of being spent unseen.
+    // If nobody is looking at the page right now, the drawing is kept for when they come back.
     if (document.hidden) S.fresh.add(d.map.id);
     chrome();
     return draw(!document.hidden);
   }
   S.fresh.add(d.map.id);
   return chrome();
+}
+
+/** Redraws the map on screen without moving the view, then draws in only what changed. */
+function redraw(focusNote) {
+  const cam = { ...S.cam };
+  const walking = !!S.walk;
+  if (walking) endWalk(true);
+  draw(false, true);
+  setCam(cam);
+  const m = V.map;
+  const ch = freshChange(m);
+  if (ch && !still()) {
+    let delay = 0;
+    for (const id of Object.keys(ch.nodes)) {
+      const b = V.boxes.get(id);
+      if (!b) continue;
+      b.classList.add(ch.nodes[id] === 'new' ? 'is-in' : 'is-flash');
+    }
+    for (const id of Object.keys(ch.edges).filter((k) => ch.edges[k] === 'new')) {
+      const L = V.links.get(id);
+      if (!L) continue;
+      L.g.classList.add('is-pending'); L.g.classList.remove('is-drawn'); L.line.removeAttribute('marker-end'); L.tag?.classList.add('is-pending');
+      setTimeout(() => { if (V.links.get(id) === L) drawLink(L); }, (delay += 220));
+    }
+    const first = Object.keys(ch.nodes)[0] || (Object.keys(ch.edges)[0] || '').split('>')[0];
+    if (first && !focusNote) reveal(first);
+  }
+  if (S.sel) pick(S.sel, true);
+  if (focusNote) showNote(focusNote);
 }
 
 function listen() {
@@ -96,9 +172,29 @@ function listen() {
   on('board', setBoard);
   on('agent', (d) => { S.seq = d.seq; S.agentName = d.agentName; status(); });
   on('status', (d) => { S.seq = d.seq; if (S.board) { S.board.status = d.status; status(); } });
+  on('listening', (d) => { S.seq = d.seq; S.listening = d.listening; askChrome(); });
+  on('chat', (d) => { S.seq = d.seq; if (!S.board) return; S.board.chat = d.chat; if (d.status !== undefined) S.board.status = d.status; status(); askChrome(); });
+  on('answer', (d) => {
+    S.seq = d.seq;
+    if (!S.board) return undefined;
+    S.board.chat = d.chat; S.board.status = d.status;
+    const m = S.board.maps.find((x) => x.id === d.map);
+    if (m) m.notes = d.notes;
+    status(); askChrome();
+    if (!d.note) return toast('Answered. Open "Asked" to read it.');
+    // The answer is pinned on the map it is about. If that isn't the one on screen, go there.
+    if (d.map !== S.mapId) { openMap(d.map, false); return showNote(d.note); }
+    return redraw(d.note);
+  });
+  on('notes', (d) => { S.seq = d.seq; const m = S.board && S.board.maps.find((x) => x.id === d.map); if (m) { m.notes = d.notes; if (m.id === S.mapId) redraw(); } });
+  on('views', (d) => { S.seq = d.seq; take(d); tools(); if (S.sel) pick(S.sel, true); });
+  on('report', (d) => { S.seq = d.seq; if (!S.board) return; take(d); S.board.reports = d.reports; S.board.sources = d.sources; tools(); S.sel = null; lit(); openPanel(reportPanel(d.report)); });
+  // New numbers, a line set or moved, an assumption changed. A box with a line on it shows where the line now stands.
+  on('sums', (d) => { S.seq = d.seq; if (!S.board) return; take(d); if (d.sources) S.board.sources = d.sources; tools(); if (V.map && S.checks && (S.checks.lines || []).some((l) => l.map === V.map.id)) redraw(); });
+  on('watch', (d) => { S.seq = d.seq; if (!S.board) return; S.board.watch = d.watch; tools(); if (d.fresh) toast(d.fresh === 1 ? 'A new document may be out. Open Checks to see it.' : `${d.fresh} new documents may be out. Open Checks to see them.`); });
   on('map', onMap);
   on('follow', (d) => { S.seq = d.seq; if (S.board) { S.board.followUps = d.followUps; followUps(); } });
-  on('done', (d) => { S.seq = d.seq; if (S.board) { S.board.done = true; S.board.unchecked = d.unchecked; S.board.status = ''; chrome(); } });
+  on('done', (d) => { S.seq = d.seq; take(d); if (S.board) { S.board.done = true; S.board.unchecked = d.unchecked; S.board.status = ''; for (const m of S.board.maps) markSeen(m.id); chrome(); } });
 }
 
 // ---- Everything around the board ------------------------------------------
@@ -123,6 +219,26 @@ function chrome() {
   tabs();
   status();
   followUps();
+  tools();
+  askChrome();
+  // A map that changed while the reader was away says so once, with the way back.
+  const ch = freshChange(m);
+  const key = ch ? `${m.id}@${ch.at}` : '';
+  if (ch && key !== offered) {
+    offered = key;
+    const last = [...S.history].reverse().find((v) => v.mapId === m.id);
+    if (last && last.summary) showChange(last.summary, m.id);
+  }
+}
+let offered = '';
+
+/** Small counts on the buttons that have something to show. */
+function tools() {
+  // What is wrong, what has been crossed, and what has turned up: the things worth opening Checks for.
+  const wrong = (S.checks ? S.checks.issues.filter((i) => ['conflict', 'sum', 'gap'].includes(i.level)).length + (S.checks.lines || []).filter((l) => l.state === 'crossed').length : 0) + (S.board && S.board.watch ? S.board.watch.news.length : 0);
+  $('show-checks').replaceChildren('Checks', ...(wrong ? [el('span', 'count', String(wrong))] : []));
+  $('show-numbers').hidden = !(S.sums && (S.sums.numbers.length || S.sums.assume.length));
+  $('show-history').hidden = !S.history.length;
 }
 
 function tabs() {
@@ -147,6 +263,7 @@ function tabs() {
 function openMap(id, byHand) {
   if (!S.board || !S.board.maps.some((m) => m.id === id)) return;
   if (byHand && !S.board.done) S.follow = false;
+  if (S.mapId !== id) { markSeen(S.mapId); hideChange(); }
   const play = S.fresh.delete(id);
   S.mapId = id; S.sel = null; S.hover = null;
   endWalk(true); closePanel(true);
@@ -160,7 +277,8 @@ function status() {
   s.replaceChildren();
   s.classList.toggle('is-live', !!b && !b.done);
   if (!b) return void s.append(el('span', '', S.agentName ? `${S.agentName} is connected. Waiting for a company.` : 'Waiting for a company.'));
-  if (!b.done) return void s.append(el('i', 'status-pen'), el('span', 'status-who', `${S.agentName || 'Your assistant'} is drawing`), el('span', '', b.status || `${b.maps.length} of ${S.baseMaps.length} maps so far`));
+  if (!b.done) return void s.append(el('i', 'status-pen'), el('span', 'status-who', `${S.agentName || 'Your assistant'} is drawing`), el('span', '', b.status || `${b.maps.filter((m) => S.baseMaps.some((x) => x.id === m.id)).length} of ${S.baseMaps.length} maps so far`));
+  if (b.status) { s.classList.add('is-live'); return void s.append(el('i', 'status-pen'), el('span', 'status-who', S.agentName || 'Your assistant'), el('span', '', b.status)); }
   const n = b.sources.length;
   return void s.append(el('span', '', `${b.maps.length} maps drawn. ${b.sample ? 'This company is made up, to show how the board works.' : b.unchecked ? 'The figures were not checked against sources.' : `${n} source${n === 1 ? '' : 's'}.`}`));
 }
@@ -179,12 +297,12 @@ function followUps() {
 
 function followPanel(list) {
   const out = el('div');
-  out.append(el('p', 'p-kind', S.board.company.name), el('h2', '', 'What to ask next'), el('p', 'p-sub', `Pick one to copy it, then paste it into ${who()}.`));
+  out.append(el('p', 'p-kind', S.board.company.name), el('h2', '', 'What to ask next'), el('p', 'p-sub', 'Pick one to ask it. The answer is pinned to the board.'));
   const s = el('section', 'p-sec');
   const wrap = el('div', 'p-links');
   for (const q of list) {
     const b = el('button', 'btn p-ask', q);
-    b.addEventListener('click', () => copy(q));
+    b.addEventListener('click', () => { closePanel(); ask(q, {}); });
     wrap.append(b);
   }
   s.append(wrap);
@@ -200,9 +318,105 @@ function toast(text) {
   toastTimer = setTimeout(() => t.replaceChildren(), 2600);
 }
 
-async function copy(text) {
-  try { await navigator.clipboard.writeText(text); toast(`Copied. Paste it into ${who()}.`); } catch { toast('Copying is blocked here. Type the question to your assistant instead.'); }
+// ---- Asking a question on the board ------------------------------------------------
+
+/** What a question typed now would be about: the box or link that is picked, on the map that is open. */
+function askContext() {
+  const m = currentMap();
+  if (!m) return {};
+  const n = S.sel?.node && m.nodes.find((x) => x.id === S.sel.node);
+  const e = S.sel?.edge && m.edges.find((x) => x.id === S.sel.edge);
+  const name = (id) => m.nodes.find((x) => x.id === id)?.label || id;
+  return { map: m.id, node: n ? n.id : undefined, edge: e ? e.id : undefined, label: n ? n.label : e ? `${name(e.from)} to ${name(e.to)}` : '' };
 }
+
+function askChrome() {
+  const m = currentMap();
+  const show = !!S.board && !!m && S.board.maps.length > 0 && !S.walk;
+  $('ask').hidden = !show;
+  $('ask-state').hidden = !show;
+  if (!show) { $('asked').hidden = true; return; }
+  const c = askContext();
+  $('ask-about').hidden = !c.label;
+  $('ask-about').textContent = c.label ? `About: ${c.label}` : '';
+  $('ask-input').placeholder = c.label ? 'Ask about this' : 'Ask a question, or click a box first to ask about it';
+  $('ask-state').classList.toggle('is-on', S.listening);
+  $('ask-state').textContent = S.listening ? `${who()} is listening` : 'No assistant is listening. In Claude Code or Codex, say "listen to the whiteboard". Questions wait here until then.';
+  // Questions still on their way to an answer sit just above the box.
+  const open = (S.board.chat || []).filter((q) => q.state !== 'answered').slice(-2);
+  const answered = (S.board.chat || []).filter((q) => q.state === 'answered').length;
+  const box = $('asked');
+  box.replaceChildren();
+  for (const q of open) {
+    const b = el('button');
+    b.append(el('b', '', q.state === 'working' ? `${who()} is answering` : 'Waiting'), el('span', '', q.text));
+    b.addEventListener('click', () => { S.sel = null; lit(); openPanel(chatPanel()); });
+    box.append(b);
+  }
+  if (!open.length && answered) {
+    const b = el('button');
+    b.append(el('b', '', 'Asked'), el('span', '', `${answered} answered. Read them again here.`));
+    b.addEventListener('click', () => { S.sel = null; lit(); openPanel(chatPanel()); });
+    box.append(b);
+  }
+  box.hidden = !box.children.length;
+}
+
+async function ask(text, ctx = askContext()) {
+  const t = String(text || '').trim();
+  if (!t) return $('ask-input').focus();
+  $('ask-send').disabled = true;
+  const r = await post('ask', { text: t, map: ctx.map || S.mapId, node: ctx.node, edge: ctx.edge });
+  $('ask-send').disabled = false;
+  if (!r.ok) return toast((r.errors && r.errors[0]) || r.error || 'That could not be sent.');
+  $('ask-input').value = '';
+  if (!r.listening) toast(`Kept. It will be answered once ${who()} is listening.`);
+  return undefined;
+}
+
+function chatPanel() {
+  const out = el('div');
+  out.append(el('p', 'p-kind', S.board.company.name), el('h2', '', 'What you asked'));
+  const rows = el('div', 'rows');
+  for (const q of [...(S.board.chat || [])].reverse()) {
+    const r = el('div', 'row');
+    r.append(el('p', '', q.text));
+    const m = S.board.maps.find((x) => x.id === (q.answer ? q.answer.map : q.map));
+    if (q.state !== 'answered') r.append(el('small', '', q.state === 'working' ? `${who()} is answering this now.` : S.listening ? 'Waiting its turn.' : 'Waiting for an assistant to listen.'));
+    else {
+      r.append(el('p', 'p-sub', q.answer.text));
+      for (const c of q.answer.changed || []) r.append(el('small', '', c));
+      if (q.answer.note && m && m.notes.some((n) => n.id === q.answer.note)) {
+        const b = el('button', 'plain', `Show it on the ${m.title} map`);
+        b.addEventListener('click', () => { if (S.mapId !== m.id) openMap(m.id, false); else closePanel(true); showNote(q.answer.note); });
+        r.append(b);
+      }
+    }
+    rows.append(r);
+  }
+  if (!rows.children.length) rows.append(el('p', 'p-sub', 'Nothing asked yet. Type a question in the box at the bottom.'));
+  const s = el('section', 'p-sec');
+  s.append(rows);
+  out.append(s);
+  return out;
+}
+
+// ---- Saying what just changed -----------------------------------------------------------
+
+let changeTimer = 0;
+function showChange(text, mapId) {
+  const c = $('change');
+  const undo = el('button', 'btn', 'Undo');
+  undo.addEventListener('click', async () => { undo.disabled = true; const r = await post('undo', { map: mapId }); if (!r.ok) toast((r.errors && r.errors[0]) || 'That could not be undone.'); });
+  const ok = el('button', 'btn', 'Got it');
+  ok.addEventListener('click', () => { markSeen(mapId); hideChange(); if (mapId === S.mapId) { const cam = { ...S.cam }; draw(false, true); setCam(cam); } });
+  // A map the whiteboard works out follows the numbers. There is nothing to undo by hand.
+  c.replaceChildren(el('span', '', text), ...(isTool(mapId) ? [] : [undo]), ok);
+  c.hidden = false;
+  clearTimeout(changeTimer);
+  changeTimer = setTimeout(hideChange, 30_000);
+}
+function hideChange() { clearTimeout(changeTimer); $('change').hidden = true; }
 
 // ---- Drawing a map ----------------------------------------------------------
 
@@ -215,17 +429,25 @@ function makeBox(n) {
   b.setAttribute('aria-label', `${kind.name}: ${n.label}${n.value ? `, ${n.value}` : ''}. Open details`);
   b.append(el('span', 'box-kind', kind.name), el('span', 'box-label', n.label));
   if (n.sub) b.append(el('span', 'box-sub', n.sub));
+  const unsure = n.basis === 'unverified';
+  if (unsure) b.classList.add('is-unsure');
   if (n.value) {
-    const v = el('span', `box-value${n.basis === 'estimate' ? ' is-estimate' : ''}`);
+    const v = el('span', `box-value${n.basis === 'estimate' || unsure ? ' is-estimate' : ''}`);
     v.append(el('span', '', n.value));
-    if (n.basis === 'estimate' || n.basis === 'view') v.append(el('span', 'box-basis', n.basis === 'estimate' ? 'estimate' : 'opinion'));
+    const word = { estimate: 'estimate', view: 'opinion', unverified: 'not confirmed', worked: 'worked out', assumed: 'assumed' }[n.basis];
+    if (word) v.append(el('span', 'box-basis', word));
     b.append(v);
-  }
+  } else if (unsure) b.append(el('span', 'box-chip', 'not confirmed'));
+  else if (n.basis === 'assumed') b.append(el('span', 'box-chip', 'assumed'));
+  const line = lineOf(n);
+  if (line) b.append(el('span', `box-line is-${line.state}`, LINE_WORDS[line.state]));
+  const ch = freshChange(V.map);
+  if (ch && ch.nodes[n.id]) b.append(el('span', 'box-badge', ch.nodes[n.id] === 'new' ? 'new' : 'changed'));
   return b;
 }
 
 function makeLink(e) {
-  const g = sv('g', `link k-${e.kind}`);
+  const g = sv('g', `link k-${e.kind}${e.basis === 'unverified' ? ' is-unsure' : ''}`);
   const line = sv('path', 'link-line');
   const pulse = sv('path', 'link-pulse');
   const hit = sv('path', 'link-hit');
@@ -234,7 +456,7 @@ function makeLink(e) {
   $('link-layer').append(g);
   let tag = null;
   if (e.label) {
-    tag = el('button', 'tag', e.label);
+    tag = el('button', `tag${e.basis === 'unverified' ? ' is-unsure' : ''}`, e.label);
     tag.dataset.edge = e.id;
     $('tags').append(tag);
   }
@@ -341,11 +563,11 @@ function play() {
   next();
 }
 
-function draw(animate) {
+function draw(animate, keepView) {
   stopBuild();
   for (const L of V.links.values()) clearTimeout(L.timer);
-  $('boxes').replaceChildren(); $('tags').replaceChildren(); $('heads').replaceChildren(); $('link-layer').replaceChildren(); $('marks').replaceChildren();
-  V.boxes.clear(); V.links.clear();
+  $('boxes').replaceChildren(); $('tags').replaceChildren(); $('heads').replaceChildren(); $('link-layer').replaceChildren(); $('marks').replaceChildren(); $('notes').replaceChildren(); $('leaders').replaceChildren();
+  V.boxes.clear(); V.links.clear(); V.notes.clear();
   const m = currentMap();
   V.map = m;
   V.bounds = null;
@@ -354,10 +576,13 @@ function draw(animate) {
 
   for (const n of m.nodes) { const b = makeBox(n); V.boxes.set(n.id, b); $('boxes').append(b); }
   const sized = m.nodes.map((n) => ({ ...n, h: V.boxes.get(n.id).offsetHeight || 80 }));
-  const lay = m.layout === 'hub' ? layoutHub(sized) : layoutColumns(sized, m.edges, m.columns);
+  // Boxes that have been placed before stay exactly where they were, on this page and the next
+  // time the board is opened. Only boxes that are new to the map look for a place.
+  const keep = { ...(m.pos || {}), ...(S.moved.get(m.id) || {}) };
+  const lay = m.layout === 'hub' ? layoutHub(sized, keep) : layoutColumns(sized, m.edges, m.columns, keep);
   V.pos = lay.pos;
-  const moved = S.moved.get(m.id) || {};
-  for (const [id, p] of Object.entries(moved)) if (V.pos[id]) Object.assign(V.pos[id], p);
+  const placed = Object.fromEntries(m.nodes.filter((n) => !(m.pos && m.pos[n.id])).map((n) => [n.id, { x: V.pos[n.id].x, y: V.pos[n.id].y }]));
+  if (Object.keys(placed).length && !document.hidden) { m.pos = { ...(m.pos || {}), ...placed }; post('layout', { map: m.id, pos: placed }); }
   for (const n of m.nodes) place(n.id);
   for (const h of lay.heads) { const d = el('div', 'head', h.text); d.style.left = `${h.x}px`; d.style.top = `${h.y}px`; $('heads').append(d); }
   for (const g of lay.labels) { const d = el('div', `group-name${g.align === 'center' ? '' : ` is-${g.align}`}`, g.text); d.style.left = `${g.x}px`; d.style.top = `${g.y}px`; $('heads').append(d); }
@@ -385,9 +610,81 @@ function draw(animate) {
   }
   route();
   V.bounds = lay.bounds;
-  fit(false, true);
+  V.everything = null;
+  drawNotes();
+  if (!keepView) fit(false, true);
   if (animate && !still()) play(); else finishBuild();
   return lit();
+}
+
+// ---- Answers pinned to the board ----------------------------------------------------------
+
+const NOTE_W = 330;
+
+function makeNote(n) {
+  const d = el('article', 'note');
+  d.dataset.note = n.id;
+  if (n.q) d.append(el('p', 'note-q', n.q));
+  d.append(el('p', 'note-text', n.text));
+  if (n.example) { const ex = el('p', 'note-ex'); ex.append(el('b', '', 'Picture it like this: '), n.example); d.append(ex); }
+  if (n.points.length) { const ul = el('ul', 'note-points'); for (const p of n.points) ul.append(el('li', '', p)); d.append(ul); }
+  if (n.sources.length) d.append(sourceList(n.sources));
+  const foot = el('div', 'note-foot');
+  const clear = el('button', 'plain', 'Clear');
+  clear.addEventListener('click', () => post('dismiss', { map: V.map.id, note: n.id }));
+  foot.append(el('span', '', `${S.agentName || 'Your assistant'}, ${new Date(n.at).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`), clear);
+  d.append(foot);
+  return d;
+}
+
+/** Answers sit in a row under the map, each as close as it can get to the box or link it is about, joined to it by a dotted line. */
+function drawNotes() {
+  const m = V.map;
+  if (!m || !m.notes || !m.notes.length) return;
+  const b = boundsOf(V.pos, 0);
+  const top = b.y1 + 76;
+  const items = m.notes.map((n) => {
+    let at = null;
+    if (n.about && n.about.node && V.pos[n.about.node]) { const p = V.pos[n.about.node]; at = { x: p.x + p.w / 2, y: p.y + p.h }; }
+    else if (n.about && n.about.edge && V.links.get(n.about.edge)) { const line = V.links.get(n.about.edge).line; at = line.getPointAtLength(line.getTotalLength() / 2); }
+    return { n, at, x: at ? at.x - NOTE_W / 2 : null };
+  });
+  let cursor = -Infinity;
+  for (const it of [...items].sort((p, q) => (p.x ?? Infinity) - (q.x ?? Infinity))) {
+    it.x = Math.round(Math.max(it.x ?? Math.max(b.x0, cursor), cursor));
+    cursor = it.x + NOTE_W + 28;
+    const d = makeNote(it.n);
+    d.style.left = `${it.x}px`; d.style.top = `${top}px`;
+    $('notes').append(d);
+    V.notes.set(it.n.id, { el: d, x: it.x, y: top, at: it.at });
+    if (it.at) {
+      const path = sv('path', 'leader');
+      const x1 = it.x + NOTE_W / 2;
+      path.setAttribute('d', `M${x1} ${top - 3}C${x1} ${top - 40} ${it.at.x} ${it.at.y + 44} ${it.at.x} ${it.at.y + 5}`);
+      $('leaders').append(path);
+    }
+  }
+  // The map opens on the map. "Fit" takes in the answers under it as well.
+  const all = [...V.notes.values()];
+  V.everything = { x0: Math.min(V.bounds.x0, ...all.map((v) => v.x)), y0: V.bounds.y0, x1: Math.max(V.bounds.x1, ...all.map((v) => v.x + NOTE_W)), y1: Math.max(V.bounds.y1, ...all.map((v) => v.y + (v.el.offsetHeight || 160))) };
+}
+
+/** Brings one answer into view together with what it is about. */
+function showNote(id) {
+  const v = V.notes.get(id);
+  if (!v) return;
+  // The answer is what there is to read now, so whatever was open beside the board steps aside.
+  S.sel = null;
+  closePanel(true);
+  askChrome();
+  lit();
+  v.el.classList.add('is-in');
+  const h = v.el.offsetHeight || 180;
+  const note = { x0: v.x - 40, y0: v.y - 50, x1: v.x + NOTE_W + 40, y1: v.y + h + 30 };
+  const both = v.at ? { x0: Math.min(note.x0, v.at.x - 150), y0: Math.min(note.y0, v.at.y - 120), x1: Math.max(note.x1, v.at.x + 150), y1: note.y1 } : note;
+  frame(both, true, 1);
+  // If showing the answer and what it is about together makes the words too small, show the answer.
+  if (S.cam.z < 0.74) frame(note, true, 1);
 }
 
 // ---- Moving around the board ------------------------------------------------
@@ -465,7 +762,7 @@ function zoomBy(f, cx = innerWidth / 2, cy = innerHeight / 2, glide = false) {
 let drag = null;
 let routeQueued = false;
 board.addEventListener('pointerdown', (ev) => {
-  if (ev.button !== 0) return;
+  if (ev.button !== 0 || ev.target.closest('.note')) return; // an answer is read and clicked like ordinary text
   const box = ev.target.closest('.box');
   const link = ev.target.closest('.tag, .link');
   drag = { box: box ? box.dataset.id : null, edge: link ? link.dataset.edge : null, x: ev.clientX, y: ev.clientY, cam: { ...S.cam }, from: box ? { ...V.pos[box.dataset.id] } : null, moved: false };
@@ -501,6 +798,8 @@ const drop = () => {
       const saved = S.moved.get(V.map.id) || {};
       saved[d.box] = { x: V.pos[d.box].x, y: V.pos[d.box].y };
       S.moved.set(V.map.id, saved);
+      V.map.pos = { ...(V.map.pos || {}), [d.box]: saved[d.box] };
+      post('layout', { map: V.map.id, pos: { [d.box]: saved[d.box] }, moved: true });
       route();
       V.bounds = boundsOf(V.pos, $('heads').children.length ? -64 : 0);
     }
@@ -598,47 +897,136 @@ function sourceList(ids) {
       a.href = src.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
       li.append(a);
     } else li.append(el('span', '', src.title));
-    const meta = [src.publisher, src.date].filter(Boolean).join(', ');
+    const meta = [S.sourceTypes[src.type], src.publisher, src.date].filter(Boolean).join(', ');
     if (meta) li.append(el('small', '', meta));
     ul.append(li);
   }
   return ul;
 }
 
-function nodePanel(n) {
+function askButton(text) {
+  const b = el('button', 'btn p-ask', text);
+  // In a small window the details cover the question box, so they step aside. What was picked stays picked.
+  b.addEventListener('click', () => { if (innerWidth <= 900) closePanel(); askChrome(); $('ask-input').focus(); });
+  return b;
+}
+
+function linkedTo(n) {
   const m = V.map;
+  const near = m.edges.filter((e) => e.from === n.id || e.to === n.id);
+  if (!near.length) return null;
+  const s = section(n.kind === 'yours' ? 'Evidence linked to it' : 'Linked to');
+  const wrap = el('div', 'p-links');
+  for (const e of near) {
+    const outward = e.from === n.id;
+    const other = m.nodes.find((x) => x.id === (outward ? e.to : e.from));
+    const b = el('button', 'p-link');
+    b.append(el('span', '', outward ? 'To ' : 'From '), el('b', '', other.label), el('span', '', e.label ? ` (${e.label})` : e.kind === 'supports' ? ' (supports it)' : e.kind === 'threatens' ? ' (goes against it)' : ''));
+    b.addEventListener('click', () => pick({ node: other.id }));
+    wrap.append(b);
+  }
+  s.append(wrap);
+  return s;
+}
+
+/** The investor's own view: their words first, then, clearly apart, what the evidence says about it. */
+function viewPanel(n) {
+  const v = (S.board.views || []).find((x) => x.id === n.view) || { said: n.detail, date: '', standing: 'untested', note: '' };
+  const out = el('div', 'ink-violet');
+  out.style.background = 'none';
+  out.append(el('p', 'p-kind', 'Your view'), el('h2', '', n.label), el('p', 'p-quote', v.said));
+  out.append(el('p', 'p-sub', `In your words${v.date ? `, ${v.date}` : ''}. It stays exactly as you put it until you change it yourself. New research is set beside it, never written over it.`));
+  const ev = section('What the evidence says so far');
+  ev.append(el('p', 'p-text', S.standings[v.standing || 'untested'] || ''));
+  if (v.note) ev.append(el('p', 'p-sub', v.note));
+  ev.append(el('p', 'p-note', `This part is ${who()}'s reading of the evidence. It is not a change to your view.`));
+  out.append(ev);
+  const near = linkedTo(n);
+  if (near) out.append(near);
+  const ask = section('Change it or test it');
+  ask.append(askButton('Ask about this, or say how your view has changed'));
+  out.append(ask);
+  return out;
+}
+
+function nodePanel(n) {
+  if (n.kind === 'yours') return viewPanel(n);
   const kind = S.kinds[n.kind] || { name: '', ink: 'ink' };
   const out = el('div', `ink-${kind.ink === 'solid' || kind.ink === 'mark' ? 'ink' : kind.ink}`);
   out.append(el('p', 'p-kind', kind.name), el('h2', '', n.label));
   if (n.sub) out.append(el('p', 'p-sub', n.sub));
   if (n.value) {
     const f = el('div', 'p-figure');
-    f.append(el('b', '', n.value), el('span', '', n.basis === 'estimate' ? 'An estimate, worked out by the assistant. Not a reported figure.' : n.basis === 'view' ? 'An opinion, not a reported figure.' : 'Reported. The source is below.'));
+    f.append(el('b', '', n.value), el('span', '', n.basis === 'estimate' ? 'An estimate, worked out by the assistant. Not a reported figure.' : n.basis === 'view' ? 'An opinion, not a reported figure.' : n.basis === 'unverified' ? 'Not confirmed. No document was found that settles it.' : n.basis === 'worked' ? 'Worked out by the whiteboard from the figures in Numbers. Not a reported figure, and not a forecast.' : n.basis === 'assumed' ? 'An assumption, not a fact. Open Numbers to see who set it and why.' : 'Reported. The source is below.'));
     out.append(f);
-  }
+    if (n.was && n.was.value) out.append(el('p', 'p-was', `Before the last change to this figure it read ${n.was.value}.`));
+  } else if (n.basis === 'unverified') out.append(el('p', 'p-was', 'Not confirmed. This is widely said, but no document was found that settles it.'));
   out.append(el('p', 'p-text', n.detail));
-  const near = m.edges.filter((e) => e.from === n.id || e.to === n.id);
-  if (near.length) {
-    const s = section('Linked to');
-    const list = el('div', 'p-links');
-    for (const e of near) {
-      const outward = e.from === n.id;
-      const other = m.nodes.find((x) => x.id === (outward ? e.to : e.from));
-      const b = el('button', 'p-link');
-      b.append(el('span', '', outward ? 'To ' : 'From '), el('b', '', other.label), el('span', '', e.label ? ` (${e.label})` : ''));
-      b.addEventListener('click', () => pick({ node: other.id }));
-      list.append(b);
+  const line = lineOf(n);
+  if (line) out.append(lineSection(line));
+  const near = linkedTo(n);
+  if (near) out.append(near);
+  if (n.source.length) { const s = section('Where this comes from'); s.append(sourceList(n.source)); out.append(s); }
+  if (V.map.tool) out.append(el('p', 'p-note', 'The whiteboard worked this map out itself, from the figures in Numbers. It changes when those figures or the assumptions change, and nobody can edit it by hand.'));
+  const ask = section('Want more?');
+  ask.append(askButton('Ask about this box'));
+  out.append(ask);
+  return out;
+}
+
+/** A line being watched: what it is, where it stands, and whose it is. It reports. It never says what to do. */
+function lineSection(l) {
+  const s = section('The line being watched');
+  const head = el('p', 'p-text');
+  head.append(el('span', `state is-${l.state}`, LINE_WORDS[l.state]), `Crossed if ${l.rule}.`);
+  s.append(head, el('p', 'p-sub', l.text));
+  if (l.by === 'investor') s.append(el('p', 'p-quote', l.said), el('p', 'p-note', 'This is your own line, in your words. It stays as you set it until you change it. The board tells you when it is crossed. What to do then is yours to decide.'));
+  else {
+    if (l.means) s.append(el('p', 'p-sub', `Crossing it would mean: ${l.means}`));
+    s.append(el('p', 'p-note', `${who()[0].toUpperCase()}${who().slice(1)} suggested this as a test of the idea. It is not a rule of yours, and not a signal to buy or sell.`));
+  }
+  return s;
+}
+
+/** The figures every sum on the board starts from, the assumptions, and the what-ifs tried. */
+function numbersPanel() {
+  const v = S.sums || { numbers: [], assume: [], whatifs: [] };
+  const out = el('div');
+  out.append(el('p', 'p-kind', S.board.company.name), el('h2', '', 'The numbers behind the sums'));
+  out.append(el('p', 'p-sub', 'The whiteboard does its own arithmetic, from these figures only. Each one has its period and the document it came from.'));
+  if (v.assume.length) {
+    const s = section('What the price map assumes');
+    const rows = el('div', 'rows');
+    for (const a of v.assume) {
+      const row = el('div', 'row');
+      row.append(el('small', '', a.name), el('p', 'moved', a.value));
+      if (a.by === 'investor') row.append(el('p', 'p-quote', a.said), el('small', '', 'Set by you. Only you change it.'));
+      else row.append(el('p', '', a.why || ''), el('small', '', a.key === 'method' ? '' : `Set by ${who()}.`));
+      rows.append(row);
     }
-    s.append(list);
+    s.append(rows, el('p', 'p-note', 'Change any of these and the answer on the price map moves. None of them is a forecast.'));
     out.append(s);
   }
-  if (n.source.length) { const s = section('Where this comes from'); s.append(sourceList(n.source)); out.append(s); }
-  const ask = section('Want more?');
-  const q = `On the whiteboard for ${S.board.company.name}, go deeper on "${n.label}" in the ${m.title} map.`;
-  const b = el('button', 'btn p-ask', `Copy a question about this for ${who()}`);
-  b.addEventListener('click', () => copy(q));
-  ask.append(b);
-  out.append(ask);
+  if (v.whatifs.length) {
+    const s = section('What-ifs tried');
+    const rows = el('div', 'rows');
+    for (const w of v.whatifs) { const row = el('div', 'row'); row.append(el('p', 'moved', w.label), el('p', '', w.set), el('small', '', w.by === 'investor' ? `You asked: "${w.said}"` : w.said)); rows.append(row); }
+    s.append(rows, el('p', 'p-note', 'A what-if sits beside the map\'s own answer. It never replaces it.'));
+    out.append(s);
+  }
+  for (const f of v.numbers) {
+    const s = section(f.name);
+    const rows = el('div', 'rows');
+    for (const r of f.rows) {
+      const row = el('div', 'row');
+      const titles = r.source.map((id) => S.board.sources.find((x) => x.id === id)).filter(Boolean).map((x) => x.title).join('; ');
+      row.append(el('p', 'moved', `${r.value}`), el('small', '', [r.when, r.basis === 'estimate' ? `an estimate: ${r.note}` : titles, r.was ? `before it was restated: ${r.was}` : ''].filter(Boolean).join('. ')));
+      rows.append(row);
+    }
+    s.append(rows);
+    out.append(s);
+  }
+  if (!v.numbers.length) out.append(el('p', 'p-text', 'No figures have been put in yet.'));
   return out;
 }
 
@@ -649,6 +1037,7 @@ function edgePanel(e) {
   const out = el('div');
   out.append(el('p', 'p-kind', 'Link'), el('h2', '', `${a.label} ${e.label || 'to'} ${b.label}`));
   out.append(el('p', 'p-sub', S.edgeKinds[e.kind] || ''));
+  if (e.basis === 'unverified') out.append(el('p', 'p-was', 'Not confirmed. This link is widely said to exist, but no document was found that settles it.'));
   if (typeof e.weight === 'number') {
     const f = el('div', 'p-figure');
     f.append(el('b', '', `About ${Math.round(e.weight)} in every 100`), el('span', '', 'The thicker the line, the bigger the share.'));
@@ -661,6 +1050,163 @@ function edgePanel(e) {
   s.append(list);
   out.append(s);
   if (e.source.length) { const src = section('Where this comes from'); src.append(sourceList(e.source)); out.append(src); }
+  const ask = section('Want more?');
+  ask.append(askButton('Ask about this link'));
+  out.append(ask);
+  return out;
+}
+
+/** Every change so far. The map each one replaced is kept, and any of them can be put back. */
+function historyPanel() {
+  const out = el('div');
+  out.append(el('p', 'p-kind', S.board.company.name), el('h2', '', 'What has changed'), el('p', 'p-sub', 'Every change keeps the map it replaced. Putting one back is itself a change you can undo.'));
+  const reports = S.board.reports || [];
+  if (reports.length) {
+    const s = section('From new documents');
+    const rows = el('div', 'rows');
+    for (const r of reports.slice(0, 4)) {
+      const row = el('div', 'row is-link');
+      row.append(el('p', '', r.headline), el('small', '', [r.source.title, r.source.date].filter(Boolean).join(', ')));
+      row.addEventListener('click', () => openPanel(reportPanel(r)));
+      rows.append(row);
+    }
+    s.append(rows);
+    out.append(s);
+  }
+  const s = section('Changes to the maps');
+  const rows = el('div', 'rows');
+  const latest = new Map();
+  for (const v of S.history) latest.set(v.mapId, v.n);
+  for (const v of [...S.history].reverse()) {
+    const row = el('div', 'row');
+    row.append(el('p', '', v.summary || `${v.title} map changed.`));
+    row.append(el('small', '', [new Date(v.at).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }), v.note].filter(Boolean).join('. ')));
+    if (latest.get(v.mapId) !== v.n && !isTool(v.mapId)) {
+      const b = el('button', 'plain', 'Put this version back');
+      b.addEventListener('click', async () => { b.disabled = true; const r = await post('restore', { n: v.n }); if (!r.ok) toast((r.errors && r.errors[0]) || 'That could not be put back.'); else openPanel(historyPanel()); });
+      row.append(b);
+    }
+    rows.append(row);
+  }
+  s.append(rows);
+  out.append(s);
+  return out;
+}
+
+/** What was checked automatically, and what is still uncertain. Nothing here waits for approval. */
+function checksPanel() {
+  const c = S.checks || { counts: { reported: 0, estimate: 0, opinion: 0, unverified: 0 }, issues: [], asOf: '' };
+  const out = el('div');
+  out.append(el('p', 'p-kind', S.board.company.name), el('h2', '', 'How sure is this?'));
+  out.append(el('p', 'p-text', `${c.counts.reported} figure${c.counts.reported === 1 ? '' : 's'} taken from documents you can open, ${c.counts.estimate} worked out by ${who()}, ${c.counts.worked ? `${c.counts.worked} worked out by the whiteboard's own sums, ` : ''}${c.counts.opinion} matter${c.counts.opinion === 1 ? '' : 's'} of opinion, ${c.counts.unverified} thing${c.counts.unverified === 1 ? '' : 's'} not confirmed.${c.asOf ? ` The newest document is from ${c.asOf}.` : ''}`));
+  // New documents first: they are the reason everything below may be out of date.
+  const w = S.board.watch || { pages: [], news: [] };
+  if (w.news.length) {
+    const s = section('New documents that may be out');
+    const rows = el('div', 'rows');
+    for (const n of w.news) {
+      const row = el('div', 'row');
+      const p = el('p');
+      if (/^https?:\/\//i.test(n.url)) { const a = el('a', '', n.title || n.url); a.href = n.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; p.append(a); } else p.append(n.title || n.url);
+      row.append(p, el('small', '', `Appeared on a page this board watches, ${new Date(n.at).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}. Nothing on the board has been changed because of it yet.`));
+      rows.append(row);
+    }
+    s.append(rows, el('p', 'p-note', S.listening ? `${who()[0].toUpperCase()}${who().slice(1)} is listening and has been told.` : `Ask ${who()} to bring the board up to date.`));
+    out.append(s);
+  }
+  const lines = c.lines || [];
+  if (lines.length) {
+    const s = section('Lines being watched');
+    const rows = el('div', 'rows');
+    for (const l of lines) {
+      const row = el('div', `row${l.map && l.node ? ' is-link' : ''}`);
+      const head = el('p');
+      head.append(el('span', `state is-${l.state}`, LINE_WORDS[l.state]), `${l.name}: ${l.rule}`);
+      row.append(el('small', '', l.by === 'investor' ? 'Your own line' : `A test ${who()} suggested`), head, el('p', '', l.text));
+      if (l.by !== 'investor' && l.means && l.state !== 'clear') row.append(el('small', '', `Crossing it would mean: ${l.means}`));
+      if (l.map && l.node) row.addEventListener('click', () => { if (S.mapId !== l.map) openMap(l.map, false); pick({ node: l.node }); });
+      rows.append(row);
+    }
+    s.append(rows, el('p', 'p-note', 'The whiteboard tests each line itself whenever the numbers change. A crossed line is a fact about the business. It is not advice.'));
+    out.append(s);
+  }
+  const groups = [['conflict', 'Figures that disagree'], ['sum', 'Money that does not add up'], ['gap', 'Points with nothing for or against them'], ['view', 'Your own views'], ['old', 'Getting old']];
+  let any = false;
+  for (const [level, title] of groups) {
+    const some = c.issues.filter((i) => i.level === level);
+    if (!some.length) continue;
+    any = true;
+    const s = section(title);
+    const rows = el('div', 'rows');
+    for (const i of some) {
+      const row = el('div', `row${i.map && i.node ? ' is-link' : ''}`);
+      row.append(el('p', '', i.text));
+      if (i.map && i.node) row.addEventListener('click', () => { if (S.mapId !== i.map) openMap(i.map, false); pick({ node: i.node }); });
+      rows.append(row);
+    }
+    s.append(rows);
+    out.append(s);
+  }
+  if (!any) out.append(el('p', 'p-sub', 'Nothing disagrees, the money adds up, and nothing is out of date.'));
+  if (w.pages.length) out.append(el('p', 'p-sub', `${w.pages.length === 1 ? 'One page is' : `${w.pages.length} pages are`} watched for new documents, but only while this board is open.${w.pages.some((p) => p.error) ? ' One of them could not be read last time.' : ''}`));
+  out.append(el('p', 'p-note', 'These checks run by themselves every time the board changes. They catch what can be checked by arithmetic and dates. They cannot tell whether a document is itself right.'));
+  return out;
+}
+
+/** What a new document changed: what is materially different first, then the rest in a line or two. */
+function reportPanel(r) {
+  const out = el('div');
+  out.append(el('p', 'p-kind', 'New since you last looked'), el('h2', '', 'What is different'));
+  const src = el('p', 'p-sub');
+  if (/^https?:\/\//i.test(r.source.url)) { const a = el('a', '', r.source.title); a.href = r.source.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; src.append('From ', a); } else src.append(`From ${r.source.title}`);
+  if (r.source.date) src.append(`, ${r.source.date}`);
+  out.append(src, el('p', 'p-text', r.headline));
+  if (r.material.length) {
+    const s = section('What moved');
+    const rows = el('div', 'rows');
+    for (const c of r.material) {
+      const row = el('div', 'row is-link');
+      const p = el('p', 'moved');
+      if (c.was && c.was !== c.now) p.append(el('s', '', c.was), ` ${c.now}`); else p.append(c.now || c.label);
+      row.append(el('small', '', `${c.label}, ${c.mapTitle} map`), p, el('p', '', c.why));
+      row.addEventListener('click', () => { if (S.mapId !== c.map) openMap(c.map, false); pick({ node: c.node }); });
+      rows.append(row);
+    }
+    s.append(rows);
+    out.append(s);
+  }
+  if ((r.lines || []).length) {
+    const s = section('Lines being watched');
+    const rows = el('div', 'rows');
+    for (const l of r.lines) {
+      const row = el('div', `row${l.map && l.node ? ' is-link' : ''}`);
+      const head = el('p');
+      head.append(el('span', `state is-${l.now}`, LINE_WORDS[l.now]), l.by === 'investor' ? 'Your own line' : l.name);
+      row.append(head);
+      if (l.by === 'investor') row.append(el('p', 'p-quote', l.said));
+      row.append(el('p', '', l.text), el('small', '', `Before this document: ${(LINE_WORDS[l.was] || '').toLowerCase()}.${l.by !== 'investor' && l.means && l.now === 'crossed' ? ` Crossing it would mean: ${l.means}` : ''}`));
+      if (l.map && l.node) row.addEventListener('click', () => { if (S.mapId !== l.map) openMap(l.map, false); pick({ node: l.node }); });
+      rows.append(row);
+    }
+    s.append(rows, el('p', 'p-note', 'The whiteboard tested these itself against the new figures. A crossed line is a fact about the business. What to do about it is yours to decide.'));
+    out.append(s);
+  }
+  if (r.views.length) {
+    const s = section('Your own views');
+    for (const v of r.views) {
+      s.append(el('p', 'p-quote', v.label));
+      s.append(el('p', 'p-text', S.standings[v.standing] || ''), el('p', 'p-sub', v.note));
+    }
+    s.append(el('p', 'p-note', 'Your views stand as you stated them. Only the evidence around them was updated.'));
+    out.append(s);
+  }
+  const rest = [];
+  if (r.readings) rest.push(`${r.readings} new reading${r.readings === 1 ? '' : 's'} added to the numbers table. The maps the whiteboard draws itself were worked out again.`);
+  if (r.minor.length) rest.push(`${r.minor.length} smaller change${r.minor.length === 1 ? '' : 's'}.`);
+  if (r.confirmed) rest.push(`${r.confirmed} figure${r.confirmed === 1 ? '' : 's'} checked again and unchanged.`);
+  if (r.notChecked.length) rest.push(`${r.notChecked.length} figure${r.notChecked.length === 1 ? ' was' : 's were'} not looked at this time and still rest${r.notChecked.length === 1 ? 's' : ''} on older documents.`);
+  if (r.maps.length) rest.push(`The earlier version of ${r.maps.length === 1 ? 'the map' : `all ${r.maps.length} maps`} is kept under History.`);
+  if (rest.length) { const s = section('The rest'); for (const t of rest) s.append(el('p', 'p-sub', t)); out.append(s); }
   return out;
 }
 
@@ -717,6 +1263,7 @@ function openPanel(body) {
   $('panel-body').replaceChildren(body);
   const was = $('panel').hidden;
   $('panel').hidden = false;
+  document.body.classList.add('has-panel');
   $('panel').scrollTop = 0;
   if (was) fit(true, true);
 }
@@ -724,17 +1271,20 @@ function openPanel(body) {
 function closePanel(quiet) {
   if ($('panel').hidden) return;
   $('panel').hidden = true;
+  document.body.classList.remove('has-panel');
   if (!quiet) fit(true, true);
 }
 
-function pick(sel) {
+function pick(sel, quiet) {
   const m = V.map;
   S.sel = sel;
   S.hover = null;
-  if (!sel || !m) { closePanel(); return lit(); }
+  if (quiet && $('panel').hidden) { askChrome(); return lit(); }
+  if (!sel || !m) { closePanel(); askChrome(); return lit(); }
   const n = sel.node && m.nodes.find((x) => x.id === sel.node);
   const e = sel.edge && m.edges.find((x) => x.id === sel.edge);
-  if (n) openPanel(nodePanel(n)); else if (e) openPanel(edgePanel(e)); else S.sel = null;
+  if (n) openPanel(nodePanel(n)); else if (e) openPanel(edgePanel(e)); else { S.sel = null; if (quiet) closePanel(true); }
+  askChrome();
   return lit();
 }
 
@@ -750,6 +1300,7 @@ function startWalk() {
   document.body.classList.add('is-walking');
   $('walk').hidden = false;
   $('walk-start').hidden = true;
+  askChrome();
   stepWalk(0);
 }
 
@@ -776,6 +1327,7 @@ function endWalk(quiet) {
   document.body.classList.remove('is-walking');
   $('walk').hidden = true;
   $('walk-start').hidden = !V.map;
+  askChrome();
   if (!quiet) { lit(); fit(true, true); }
 }
 
@@ -788,13 +1340,23 @@ $('walk-next').addEventListener('click', () => (S.walk.i === V.map.walkthrough.l
 $('panel-close').addEventListener('click', () => pick(null));
 $('zoom-in').addEventListener('click', () => zoomBy(1.25, undefined, undefined, true));
 $('zoom-out').addEventListener('click', () => zoomBy(0.8, undefined, undefined, true));
-$('zoom-fit').addEventListener('click', () => fit(true));
+$('zoom-fit').addEventListener('click', () => (V.everything ? frame(V.everything, true) : fit(true)));
 $('redraw').addEventListener('click', () => { if (!V.map) return; S.sel = null; closePanel(true); endWalk(true); draw(true); });
 $('show-sources').addEventListener('click', () => { S.sel = null; lit(); openPanel(sourcesPanel()); });
 $('show-key').addEventListener('click', () => { if (V.map) { S.sel = null; lit(); openPanel(keyPanel()); } });
+$('show-history').addEventListener('click', () => { S.sel = null; lit(); openPanel(historyPanel()); });
+$('show-checks').addEventListener('click', () => { S.sel = null; lit(); openPanel(checksPanel()); });
+$('show-numbers').addEventListener('click', () => { S.sel = null; lit(); openPanel(numbersPanel()); });
+$('ask-send').addEventListener('click', () => ask($('ask-input').value));
+$('ask-input').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && !ev.isComposing) { ev.preventDefault(); ask($('ask-input').value); }
+  else if (ev.key === 'Escape') $('ask-input').blur();
+});
 
 addEventListener('keydown', (ev) => {
   if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  // Typing a question must never start the walk, switch maps or fit the view.
+  if (ev.target instanceof Element && ev.target.closest('input, textarea, select, [contenteditable]')) return;
   if (S.walk) {
     if (ev.key === 'ArrowRight') $('walk-next').click();
     else if (ev.key === 'ArrowLeft' && S.walk.i > 0) stepWalk(S.walk.i - 1);
@@ -802,6 +1364,7 @@ addEventListener('keydown', (ev) => {
     return;
   }
   if (ev.key === 'Escape') pick(null);
+  else if (ev.key === '/' && !$('ask').hidden) { ev.preventDefault(); $('ask-input').focus(); }
   else if (/^[1-9]$/.test(ev.key) && S.board) {
     const all = [...S.baseMaps, ...S.board.maps.filter((m) => !S.baseMaps.some((x) => x.id === m.id))];
     const t = all[Number(ev.key) - 1];

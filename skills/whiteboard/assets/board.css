@@ -14,6 +14,8 @@
   --red: #d2382b;
   --hl: #ffe23f;
   --hl-soft: #fff5b0;
+  --violet: #6a3fd0;
+  --violet-wash: #f1ecfd;
   --blue-wash: #edf2ff;
   --green-wash: #e9f6ee;
   --red-wash: #fdeeec;
@@ -57,6 +59,48 @@ ul { list-style: none; }
 .ink-solid { background: var(--ink); color: #fff; --m: var(--ink); --wash: rgba(255, 255, 255, 0.16); }
 .ink-solid .box-kind, .ink-solid .box-sub, .ink-solid .box-basis { color: rgba(255, 255, 255, 0.74); }
 .ink-solid .box-label { font-size: 17px; }
+
+/* Your own view: violet, the one colour that is yours. Nothing the assistant draws uses it. */
+.ink-violet { --m: var(--violet); --wash: var(--violet-wash); background: var(--violet-wash); border-width: 2.5px; }
+.ink-violet .box-kind { font-weight: 600; }
+.ink-violet .box-label { font-style: italic; }
+
+/* Not confirmed: said, but no document was found that settles it. */
+.box.is-unsure { border-style: dashed; }
+.box-chip { display: inline-block; margin-top: 7px; padding: 0 7px 1px; border-radius: 7px; border: 1.5px dashed var(--faint); font-size: 11.5px; color: var(--soft); }
+.link.is-unsure.is-drawn .link-line { stroke-dasharray: 2 7; stroke-opacity: 0.75; }
+.tag.is-unsure::after { content: " ?"; font-weight: 700; color: var(--ink); }
+
+/* A line being watched, and where it stands right now */
+.box-line, .state { display: inline-block; margin-top: 7px; padding: 0 7px 1px; border-radius: 7px; border: 1.5px solid var(--faint); font-size: 11.5px; font-weight: 600; line-height: 1.5; color: var(--ink); background: var(--board); }
+.box-value + .box-line { margin-left: 6px; }
+.box-line.is-clear, .state.is-clear { border-color: var(--green); color: var(--green); background: var(--green-wash); }
+.box-line.is-close, .state.is-close { border-color: var(--ink); background: var(--hl); }
+.box-line.is-crossed, .state.is-crossed { border-color: var(--red); background: var(--red); color: #fff; }
+.box-line.is-short, .state.is-short { border-style: dashed; color: var(--soft); }
+.state { margin: 0 8px 0 0; }
+
+/* What the last change touched */
+.box-badge { position: absolute; right: -8px; top: -10px; padding: 0 7px 1px; border-radius: 8px; background: var(--hl); border: 1.5px solid var(--ink); font-size: 11px; font-weight: 600; line-height: 1.5; color: var(--ink); }
+.box.is-flash { animation: flash 1.4s ease-out; }
+@keyframes flash { from { box-shadow: 0 0 0 10px var(--hl); } to { box-shadow: 0 0 0 0 transparent; } }
+
+/* An answer pinned to the board, under the map, tied to what was asked about */
+.note { position: absolute; width: 330px; padding: 12px 15px 10px; background: var(--hl-soft); border: 2px solid var(--ink); border-radius: 4px 14px 14px 14px; cursor: default; user-select: text; -webkit-user-select: text; box-shadow: 3px 4px 0 rgba(29, 31, 39, 0.1); }
+.note.is-in { animation: stamp 260ms cubic-bezier(0.2, 1.4, 0.4, 1); }
+.note-q { font-size: 12.5px; line-height: 1.4; color: var(--soft); margin-bottom: 6px; }
+.note-q::before { content: "You asked: "; font-weight: 600; }
+.note-text { font-size: 14.5px; line-height: 1.5; }
+.note-ex { margin-top: 9px; padding: 7px 10px; border-radius: 9px; background: var(--board); font-size: 13.5px; line-height: 1.5; }
+.note-ex b { font-weight: 600; }
+.note-points { margin-top: 8px; display: grid; gap: 4px; }
+.note-points li { position: relative; padding-left: 14px; font-size: 13.5px; line-height: 1.45; }
+.note-points li::before { content: ""; position: absolute; left: 2px; top: 0.6em; width: 6px; height: 2px; background: var(--ink); }
+.note .p-src { margin-top: 9px; gap: 4px; }
+.note .p-src li { font-size: 12px; }
+.note-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-top: 8px; font-size: 11.5px; color: var(--soft); }
+.note-changed { margin-top: 8px; font-size: 12.5px; line-height: 1.45; color: var(--soft); }
+.leader { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-dasharray: 2 5; stroke-linecap: round; opacity: 0.55; }
 
 /* A box or link that hasn't been drawn yet takes up its place but isn't shown. */
 .is-pending { visibility: hidden; }
@@ -112,6 +156,7 @@ ul { list-style: none; }
 .about { margin-top: 16px; padding-top: 12px; border-top: 2px solid var(--ink); }
 .about h2 { font: 600 19px/1.25 var(--sans); letter-spacing: -0.01em; }
 .about p { margin-top: 5px; color: var(--soft); font-size: 14px; line-height: 1.45; }
+.about .btn { margin-top: 11px; }
 .tabs { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 4px; padding: 6px 8px; background: var(--board); border: 2px solid var(--ink); border-radius: 14px; max-width: 56vw; }
 .tab { position: relative; padding: 5px 11px; border: 0; border-radius: 9px; background: none; font-size: 14.5px; font-weight: 500; color: var(--ink); }
 .tab:hover:not(:disabled) { background: #f1f3f6; }
@@ -153,6 +198,40 @@ ul { list-style: none; }
 .ask:hover { border-style: solid; background: var(--hl-soft); }
 .tools { justify-self: end; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .zoom { display: inline-flex; gap: 4px; margin-left: 6px; }
+
+/* Asking a question on the board */
+.foot-mid { display: grid; justify-items: center; gap: 5px; width: min(540px, 40vw); }
+.ask-box { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 5px 5px 10px; background: var(--board); border: 2px solid var(--ink); border-radius: 14px; box-shadow: 0 6px 18px rgba(29, 31, 39, 0.1); }
+.ask-box:focus-within { box-shadow: 0 0 0 4px var(--hl); }
+.ask-input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font: inherit; font-size: 15px; color: var(--ink); padding: 5px 2px; }
+.ask-input::placeholder { color: var(--faint); }
+.ask-about { flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px 3px; border-radius: 8px; background: var(--hl); font-size: 12.5px; font-weight: 500; }
+.ask-state { font-size: 12px; color: var(--soft); background: var(--board); padding: 0 6px; border-radius: 5px; text-align: center; }
+.ask-state.is-on::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--green); }
+.asked { display: grid; gap: 4px; width: 100%; }
+.asked button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 10px; border: 1.5px dashed var(--ink); border-radius: 10px; background: var(--board); font-size: 13px; text-align: left; }
+.asked button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asked button b { flex: none; font-weight: 600; }
+
+/* One line saying what just changed, with the way back */
+.change { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px 7px 13px; background: var(--hl-soft); border: 2px solid var(--ink); border-radius: 12px; font-size: 13px; line-height: 1.4; }
+.change span { flex: 1; }
+.change .btn { flex: none; padding: 3px 10px; font-size: 12.5px; }
+
+/* History, checks and what a new document changed */
+.rows { display: grid; gap: 2px; }
+.row { padding: 9px 0; border-top: 1.5px solid var(--rule); }
+.row:first-child { border-top: 0; }
+.row p { font-size: 13.5px; line-height: 1.45; }
+.row small { display: block; margin-top: 2px; font-size: 12px; color: var(--soft); }
+.row .plain { margin-top: 4px; padding-left: 0; }
+.row.is-link { cursor: pointer; }
+.row.is-link:hover p { text-decoration: underline; text-underline-offset: 3px; }
+.moved { font-variant-numeric: tabular-nums; font-weight: 600; }
+.moved s { font-weight: 400; color: var(--soft); }
+.p-quote { margin-top: 14px; padding: 10px 14px; border-left: 4px solid var(--violet); background: var(--violet-wash); border-radius: 0 10px 10px 0; font-size: 15.5px; line-height: 1.55; font-style: italic; }
+.p-was { margin-top: 8px; font-size: 13px; color: var(--soft); }
+.count { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: var(--hl); border: 1.5px solid var(--ink); font-size: 11.5px; font-weight: 600; line-height: 1.45; text-align: center; }
 
 /* Details of the box or link you clicked */
 .panel { position: fixed; right: 0; top: 0; bottom: 0; width: min(390px, 100vw); padding: 22px 24px 28px; background: var(--board); border-left: 2px solid var(--ink); overflow-y: auto; z-index: 8; }
@@ -196,10 +275,19 @@ ul { list-style: none; }
 .walk-dots i { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--ink); }
 .walk-dots i.is-on { background: var(--hl); }
 .walk-dots i.is-past { background: var(--ink); }
-body.is-walking .foot-mid, body.is-walking .tools, body.is-walking .foot-left { visibility: hidden; }
+body.is-walking .foot-mid, body.is-walking .tools, body.is-walking .foot-left, body.is-walking .change { visibility: hidden; }
 
 .toast { position: fixed; left: 50%; top: 18px; transform: translateX(-50%); z-index: 12; pointer-events: none; }
 .toast span { display: block; padding: 7px 14px; border-radius: 10px; background: var(--ink); color: #fff; font-size: 13.5px; }
+
+/* With the details open on a wide window, the question box and tools move out from under them. */
+@media (min-width: 901px) {
+  body.has-panel .foot { right: min(390px, 100vw); grid-template-columns: auto 1fr; }
+  body.has-panel .tools { display: none; }
+  body.has-panel .foot-mid { width: min(520px, 100%); justify-self: center; }
+  body.has-panel .foot-left { max-width: 230px; }
+  body.has-panel .fine { display: none; }
+}
 
 /* A small window (the pane beside a chat, a phone): everything around the map is kept to a few thin rows, so the map gets the room. */
 @media (max-width: 900px) {
@@ -220,6 +308,11 @@ body.is-walking .foot-mid, body.is-walking .tools, body.is-walking .foot-left { 
   .status { padding: 4px 9px; font-size: 12.5px; }
   .fine { margin: 0; flex-basis: 100%; }
   .btn-big { padding: 7px 13px; font-size: 14px; border-radius: 10px; }
+  .foot-mid { order: -1; flex: 1 0 100%; width: auto; }
+  .ask-input { font-size: 14px; padding: 3px 2px; }
+  .about .btn { margin-top: 6px; padding: 3px 10px; font-size: 12.5px; }
+  .change { font-size: 12.5px; }
+  .note { width: 300px; }
   .tools { flex: 1; justify-content: flex-end; gap: 4px; }
   .tools .btn { padding: 5px 9px; font-size: 12.5px; }
   .tools .btn-sq { width: 30px; padding-left: 0; padding-right: 0; }
@@ -230,7 +323,7 @@ body.is-walking .foot-mid, body.is-walking .tools, body.is-walking .foot-left { 
   .walk p { font-size: 14.5px; }
 }
 @media (max-width: 520px) {
-  #redraw, #show-key { display: none; }
+  #redraw, #show-key, #show-sources { display: none; }
 }
 /* A wide but short window: the title block shrinks to a few lines so it doesn't sit on the map. */
 @media (min-width: 901px) and (max-height: 760px) {
@@ -241,6 +334,7 @@ body.is-walking .foot-mid, body.is-walking .tools, body.is-walking .foot-left { 
   .about { margin-top: 8px; padding-top: 6px; }
   .about h2 { font-size: 15px; }
   .about p { display: none; }
+  .about .btn { margin-top: 7px; padding: 4px 11px; font-size: 13px; }
   .tabs { padding: 4px 6px; }
   .tab { padding: 4px 9px; font-size: 13.5px; }
   .tab kbd { display: none; }

@@ -53,6 +53,8 @@ Colour is decided by the kind of box, so choose kinds by what the thing *is*:
 
 **Avoid:** accounting detail. Fold small items into one "Everything else" box. If you had to work a share out yourself, mark it `"basis": "estimate"`.
 
+**Profit is not cash.** This map stops at profit and where it is said to go. How much of that profit actually arrived as cash, what had to be spent first, and where the cash then went is its own map, **Profit to cash**, which the tool draws from the numbers table (`wb cash`). If the two tell different stories (profit up, cash down), say so in this map's last walk-through step.
+
 ## 3. Supply chain (`supply`)
 
 **Question:** What has to arrive, and from whom, before the product reaches the buyer?
@@ -107,18 +109,34 @@ Colour is decided by the kind of box, so choose kinds by what the thing *is*:
 
 **Columns:** The idea → What must be true → For and against → What to watch.
 
-**Boxes:** one `claim` box (the idea in a few words, `"basis": "view"`); three or four `pillar` boxes (the things that must hold for the idea to work); `evidence` boxes that support a pillar (with sources) and `risk` boxes that threaten one; two or three `signal` boxes: numbers or events the investor can check each time results come out, with today's level as the `value` (with its source) and what a change would mean in `detail`. Up to 14 boxes is fine here.
+**Boxes:** one `claim` box (the idea in a few words, `"basis": "view"`); three or four `pillar` boxes (the things that must hold for the idea to work); `evidence` boxes that support a pillar (with sources) and `risk` boxes that threaten one; two or three `signal` boxes: numbers or events the investor can check each time results come out, with today's level as the `value` (with its source) and what a change would mean in `detail`. Give each one that can be measured a line the tool can test (`wb line add ... --box <its id>`): the box then shows whether the line is clear, close or crossed, and the tool, not you, says when that changes. Up to 14 boxes is fine here.
 
 **Links:** claim to pillars ("needs"); evidence to pillar `"kind": "supports"`; risk to pillar `"kind": "threatens"`; pillar to signal ("shows up in").
 
 **Must show:** both sides. Every pillar should have something for it or against it, and at least one risk must be serious enough to break the idea.
 
+**The other explanation.** A risk says "this could go wrong". Stronger is the rival explanation for the same evidence: if the idea is "margins are rising because it can raise prices", the other explanation is "margins rose because raw materials got cheaper". Where there is one, write it in the `detail` of the risk that threatens that pillar, and make the signal the number that would tell the two apart. Look for evidence against the idea as hard as for it. Do not invent an opposing case just to look balanced.
+
 **Walk-through:** the idea, said as an idea and not as advice; what must hold; what supports it; what could break it; how you would know.
 
-**Never:** a buy, sell or hold view, a price target, or a size to own. This map is a way to think about the company. Say so in the first step.
+**The investor's own view:** when they have stated one (`wb view add`), it sits on this map as its own violet box, "Your view", in their words. You do not write that box and cannot change it. Your `claim` and `pillar` boxes still say what the evidence shows, even where that differs. Link the evidence and risks that bear on their view to its id (`"to": "v1"`, `supports` or `threatens`), and mention it in one walk-through step ("Your own view sits beside this: ..."), stating plainly whether the evidence so far is for it, against it or mixed.
+
+**Never:** a buy, sell or hold view, a price target, what a share is worth, or a size to own. This map is a way to think about the company. Say so in the first step. What today's price asks of the business is a separate map the tool draws (**What the price needs**), and it never says whether the price is right.
 
 ---
 
 ## Extra maps
 
-Follow-up questions get their own map with any `id` you choose (`suppliers-detail`, `versus-rival`, `debt`). Give it a `title`. The same rules apply: a question, a summary, 12 boxes or fewer, a walk-through.
+Follow-up questions get their own map with any `id` you choose (`suppliers-detail`, `versus-rival`). Give it a `title`. The same rules apply: a question, a summary, 12 boxes or fewer, a walk-through.
+
+## Maps the tool draws itself
+
+Three maps are never written by you. The tool works them out from the numbers table and draws them, so every figure on them can be traced to a number with a source, or to an assumption with a name beside it. Their ids are taken: `cash`, `price`, `debt`.
+
+| Map | Command | Question it answers | What you supply |
+|---|---|---|---|
+| **Profit to cash** | `wb cash` | How much of the profit turned into cash, and where did the cash go? | `profit`, `cash-ops`, `capex` and the uses of cash, for one year |
+| **What the price needs** | `wb price -` | What has to happen for today's share price to be earned? | The price, the accounts, and assumptions, each with a reason |
+| **Debt** | `wb debt -` | What does it owe, when is it due, and what can it pay with? | Each repayment and its date, from the notes to the accounts |
+
+A figure on these maps is marked "worked out" (the tool's arithmetic on figures from the table) or "assumed" (an assumption, with who set it). They redraw themselves when the numbers change. To change one, change the numbers or the assumptions; an edit is refused.

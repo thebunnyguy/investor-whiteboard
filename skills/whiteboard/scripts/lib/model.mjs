@@ -1,7 +1,7 @@
 // What a board is, and the rules a map must pass before it is drawn. The server and the
 // command-line tool both use this file, so a map is checked the same way wherever it enters.
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.3.0';
 
 /** The six maps every company explanation must have, in the order they are drawn. */
 export const BASE_MAPS = [
@@ -39,8 +39,20 @@ export const NODE_KINDS = {
   pillar: { name: 'What must be true', ink: 'ink' },
   signal: { name: 'What to watch', ink: 'mark' },
   question: { name: 'Not known yet', ink: 'mark' },
-  note: { name: 'Note', ink: 'ink' }
+  note: { name: 'Note', ink: 'ink' },
+  // The investor's own view, in their words. Only the "view" commands create or change one.
+  yours: { name: 'Your view', ink: 'violet' },
+  // Boxes only the whiteboard itself draws, on the maps it works out from the numbers table.
+  price: { name: 'Price today', ink: 'solid' },
+  needs: { name: 'What the price needs', ink: 'mark' },
+  assumed: { name: 'Assumption', ink: 'blue' },
+  whatif: { name: 'What if', ink: 'ink' }
 };
+/** Kinds and bases that only a map drawn by the whiteboard's own sums may use. */
+export const TOOL_KINDS = ['price', 'needs', 'assumed', 'whatif'];
+export const TOOL_BASES = ['worked', 'assumed'];
+/** The maps the whiteboard draws itself, from the numbers table. The assistant supplies numbers and assumptions, never these boxes. */
+export const TOOL_MAPS = { cash: 'Profit to cash', price: 'What the price needs', debt: 'Debt' };
 
 export const EDGE_KINDS = {
   flow: 'Goods, services or work moving from one to the other',
@@ -51,20 +63,38 @@ export const EDGE_KINDS = {
   threatens: 'One puts the other at risk'
 };
 
-export const BASIS = { reported: 'Reported', estimate: 'Estimate', view: 'Opinion' };
+export const BASIS = { reported: 'Reported', estimate: 'Estimate', view: 'Opinion', unverified: 'Not confirmed', investor: 'Your view', worked: 'Worked out', assumed: 'Assumption' };
 
-const LIMITS = { label: 38, sub: 72, detail: 440, value: 28, edgeLabel: 32, summary: 240, question: 120, step: 340, stepTitle: 60, column: 30 };
+/** What kind of document a source is. Money figures need one of the first four. */
+export const SOURCE_TYPES = { filing: 'Official filing', company: 'Company document', exchange: 'Stock exchange', data: 'Data site', news: 'News', other: 'Other' };
+export const STRONG_SOURCES = ['filing', 'company', 'exchange', 'data'];
+export const MONEY_KINDS = ['revenue', 'cost', 'profit', 'cash'];
+export const VIEW_STANDINGS = { untested: 'Not tested yet', supported: 'The evidence supports it', mixed: 'The evidence is mixed', contradicted: 'The evidence goes against it' };
+
+// Sites whose kind is known. Used to fill in a missing "type" and to warn when the stated one looks wrong.
+const HOSTS = [
+  [/(^|\.)(sec\.gov|sebi\.gov\.in)$/, 'filing'],
+  [/(^|\.)(bseindia\.com|nseindia\.com|londonstockexchange\.com|hkexnews\.hk|asx\.com\.au|jpx\.co\.jp|euronext\.com)$/, 'exchange'],
+  [/(^|\.)screener\.in$/, 'data'],
+  [/(^|\.)(reuters\.com|bloomberg\.com|ft\.com|wsj\.com|cnbc\.com|indiatimes\.com|livemint\.com|moneycontrol\.com|business-standard\.com|thehindubusinessline\.com|financialexpress\.com|businesstoday\.in|ndtvprofit\.com|forbes\.com|fortune\.com|marketwatch\.com|barrons\.com|seekingalpha\.com|fool\.com|yahoo\.com|investing\.com)$/, 'news']
+];
+export function hostType(url) {
+  try { const h = new URL(url).hostname.toLowerCase(); for (const [re, t] of HOSTS) if (re.test(h)) return t; } catch { /* not a web address */ }
+  return '';
+}
+
+export const LIMITS = { label: 38, sub: 72, detail: 440, value: 28, edgeLabel: 32, summary: 240, question: 120, step: 340, stepTitle: 60, column: 30, ask: 600, noteText: 700, noteExample: 420, notePoint: 170, said: 440, changeNote: 200, headline: 260 };
 
 // Words an everyday investor shouldn't have to look up. Allowed when the same text explains them.
 const JARGON = ['EBITDA', 'EBIT', 'CAGR', 'TAM', 'capex', 'opex', 'ROCE', 'ROE', 'ROIC', 'FCF', 'ARPU', 'P/E', 'moat', 'operating leverage', 'working capital', 'headwind', 'tailwind', 'synergy', 'synergies', 'vertical integration', 'backward integration', 'forward integration', 'gross margin', 'basis points', 'bps', 'YoY', 'QoQ', 'top line', 'bottom line', 'OEM', 'B2B', 'B2C', 'SKU', 'monetise', 'monetize'];
 const EXPLAINS = /\(|\bmeans\b|\bthat is\b|\bwhich is\b|\bie\b|\bi\.e\./i;
 
-const str = (v) => (typeof v === 'string' ? v.trim() : '');
-const isId = (v) => typeof v === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(v);
-const list = (v) => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
+export const str = (v) => (typeof v === 'string' ? v.trim() : '');
+export const isId = (v) => typeof v === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(v);
+export const list = (v) => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
 // `wb show` prints every field, with "" or null where nothing was given. Those count as not given,
 // so a map printed by `show` can be edited and sent straight back.
-const given = (v) => v !== undefined && v !== null && v !== '';
+export const given = (v) => v !== undefined && v !== null && v !== '';
 
 export function slug(text) {
   return String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'board';
@@ -86,7 +116,27 @@ export function newBoard({ name, ticker, exchange, line, agent, sample } = {}) {
     unchecked: false,
     maps: [],
     sources: [],
-    followUps: []
+    followUps: [],
+    /** The investor's own views on this company, in their words. Research never rewrites these. */
+    views: [],
+    /** Questions typed on the board, and what was answered. */
+    chat: [],
+    /** One entry each time new disclosures were reconciled with the board. */
+    reports: [],
+    /** The numbers table: every figure the board's own sums use, as a number with its unit, period and source. */
+    figures: [],
+    /** Lines being watched: a measure, a level, and what crossing it would mean. Each says who set it. */
+    lines: [],
+    /** What the sums on the price map assume, each with who set it and why. */
+    assume: {},
+    /** "What if" cases tried against the price map. The baseline is never changed by one. */
+    whatifs: [],
+    /** Rivals to set the company's price beside. */
+    peers: [],
+    /** What must be repaid and when, for the debt map. */
+    debt: null,
+    /** Pages watched for new documents while the board is open, and what has turned up. */
+    watch: { pages: [], news: [] }
   };
 }
 
@@ -95,26 +145,43 @@ function jargonIn(text) {
   return JARGON.filter((w) => new RegExp(`(^|[^A-Za-z])${w.replace(/[/.]/g, '\\$&')}([^A-Za-z]|$)`, /^[A-Z/]+$/.test(w) ? '' : 'i').test(text));
 }
 
-export function checkSources(sources) {
+/**
+ * Checks the sources a map brings. `existing` is what the board already holds: a source id can
+ * never be pointed at a different document, because every earlier citation would silently follow it.
+ */
+export function checkSources(sources, existing = []) {
   const errors = [];
+  const warnings = [];
   const seen = new Set();
   for (const [i, s] of list(sources).entries()) {
-    const at = `sources[${i}]`;
+    const at = `sources[${i}]${s && s.id ? ` "${s.id}"` : ''}`;
     if (!s || typeof s !== 'object') { errors.push(`${at}: must be an object with id and title.`); continue; }
     if (!isId(s.id)) errors.push(`${at}: "id" must be short lowercase letters, digits, - or _ (got ${JSON.stringify(s.id)}).`);
     else if (seen.has(s.id)) errors.push(`${at}: id "${s.id}" is used twice in this file.`);
     seen.add(s.id);
     if (!str(s.title)) errors.push(`${at}: "title" is missing. Say what the document is, for example "Annual report 2025-26".`);
-    if (s.url !== undefined && !/^https?:\/\/\S+$/i.test(str(s.url))) errors.push(`${at}: "url" must start with http:// or https://.`);
+    if (given(s.url) && !/^https?:\/\/\S+$/i.test(str(s.url))) errors.push(`${at}: "url" must start with http:// or https://.`);
+    const guess = hostType(str(s.url));
+    if (given(s.type) && !SOURCE_TYPES[s.type]) errors.push(`${at}: "type" must be one of: ${Object.keys(SOURCE_TYPES).join(', ')}.`);
+    else if (!given(s.type) && !guess) errors.push(`${at}: "type" is missing. Say what kind of document it is: filing (lodged with a regulator), company (its own report, results or presentation), exchange, data (a data site such as Screener), news or other.`);
+    else if (given(s.type) && guess && guess !== s.type && !(guess === 'exchange' && s.type === 'filing')) warnings.push(`${at}: marked "${s.type}", but ${new URL(str(s.url)).hostname} is usually ${SOURCE_TYPES[guess].toLowerCase()}. If it is a copy of the original document, prefer the regulator's or the company's own copy.`);
+    if (!str(s.date)) warnings.push(`${at}: no "date". Give the date of the document, so the board can say how old its facts are.`);
+    else if (!/^\d{4}(-\d{2}(-\d{2})?)?$/.test(str(s.date))) warnings.push(`${at}: write "date" as YYYY-MM-DD (or just the year).`);
+    const old = list(existing).find((x) => x.id === s.id);
+    if (old && ((str(s.url) && old.url && str(s.url) !== old.url) || (str(s.title) && old.title && str(s.title) !== old.title))) errors.push(`${at}: this id already means "${old.title}" on the board. Give the new document its own id, so earlier figures keep pointing at the document they came from.`);
   }
-  return errors;
+  return { errors, warnings };
 }
 
 /**
- * Checks one map. `known` is the set of source ids already on the board, so a map can cite a
- * source an earlier map brought. Errors stop the map being drawn; warnings don't.
+ * Checks one map. `ctx` is what the board already holds: its sources, and the ids of the
+ * investor's own views that sit on this map (links may point at them). A plain Set of source
+ * ids is also accepted. Errors stop the map being drawn; warnings don't.
  */
-export function checkMap(map, known = new Set()) {
+export function checkMap(map, ctx = {}) {
+  const have = ctx instanceof Set ? [...ctx].map((id) => ({ id })) : list(ctx.sources);
+  const viewIds = new Set(ctx instanceof Set ? [] : list(ctx.views));
+  const byTool = !(ctx instanceof Set) && !!ctx.tool; // drawn by the whiteboard's own sums, not written by the assistant
   const errors = [];
   const warnings = [];
   if (!map || typeof map !== 'object' || Array.isArray(map)) return { errors: ['The map must be a JSON object.'], warnings };
@@ -129,11 +196,17 @@ export function checkMap(map, known = new Set()) {
   const layout = given(map.layout) ? map.layout : 'columns';
   if (layout !== 'columns' && layout !== 'hub') errors.push(`"layout" must be "columns" or "hub" (got ${JSON.stringify(map.layout)}).`);
 
-  const srcErrors = checkSources(map.sources);
-  errors.push(...srcErrors);
-  const sources = new Set([...known, ...list(map.sources).filter((s) => s && isId(s.id)).map((s) => s.id)]);
+  const src = checkSources(map.sources, have);
+  errors.push(...src.errors);
+  warnings.push(...src.warnings);
+  const typeOf = new Map(have.map((s) => [s.id, s.type || '']));
+  for (const s of list(map.sources)) if (s && isId(s.id)) typeOf.set(s.id, given(s.type) ? s.type : hostType(str(s.url)));
+  const sources = new Set(typeOf.keys());
 
-  const nodes = list(map.nodes);
+  // Boxes that are the investor's own views belong to the board, not to this file. If the file
+  // carries them (a map printed by `show`), they are set aside and the board's own copy is used.
+  for (const n of list(map.nodes)) if (n && n.kind === 'yours' && !viewIds.has(n.id)) errors.push(`nodes "${n.id}": a "yours" box is the investor's own view, and only they can state one. Add it with: view add "<their words>" --label "<short name>".`);
+  const nodes = list(map.nodes).filter((n) => !(n && (n.kind === 'yours' || viewIds.has(n.id))));
   const ids = new Set();
   if (nodes.length < 3) errors.push(`A map needs at least 3 boxes; this one has ${nodes.length}.`);
   if (nodes.length > 16) errors.push(`${nodes.length} boxes is too many to read. Keep a map to 12 or fewer (16 at most) and move the rest into the "detail" of the box they belong to, or into another map.`);
@@ -149,18 +222,22 @@ export function checkMap(map, known = new Set()) {
     const label = str(n.label);
     if (!label) errors.push(`${at}: "label" is missing.`);
     else if (label.length > LIMITS.label) errors.push(`${at}: label is ${label.length} characters; keep it to ${LIMITS.label} or fewer. Put the rest in "sub" or "detail".`);
-    if (!NODE_KINDS[n.kind]) errors.push(`${at}: "kind" must be one of: ${Object.keys(NODE_KINDS).join(', ')} (got ${JSON.stringify(n.kind)}).`);
+    if (!NODE_KINDS[n.kind] || (TOOL_KINDS.includes(n.kind) && !byTool)) errors.push(`${at}: "kind" must be one of: ${Object.keys(NODE_KINDS).filter((k) => k !== 'yours' && !TOOL_KINDS.includes(k)).join(', ')} (got ${JSON.stringify(n.kind)}).`);
     else kinds.add(n.kind);
     if (str(n.sub).length > LIMITS.sub) errors.push(`${at}: "sub" is ${str(n.sub).length} characters; keep it to ${LIMITS.sub} or fewer.`);
     const detail = str(n.detail);
     if (detail.length < 20) errors.push(`${at}: "detail" is missing or too short. Write one to three plain sentences: what this is and why it matters.`);
     else if (detail.length > LIMITS.detail) errors.push(`${at}: "detail" is ${detail.length} characters; keep it to ${LIMITS.detail} or fewer.`);
     if (str(n.value).length > LIMITS.value) errors.push(`${at}: "value" is ${str(n.value).length} characters; keep it to ${LIMITS.value} or fewer, for example "62% of sales".`);
-    if (given(n.basis) && !BASIS[n.basis]) errors.push(`${at}: "basis" must be reported, estimate or view.`);
+    if (given(n.basis) && (!BASIS[n.basis] || n.basis === 'investor' || (TOOL_BASES.includes(n.basis) && !byTool))) errors.push(`${at}: "basis" must be reported, estimate, view or unverified.`);
+    if (given(n.fact) && !isId(n.fact)) errors.push(`${at}: "fact" must be a short lowercase key, the same on every box that shows this figure.`);
     const cited = list(n.source);
     for (const s of cited) if (!sources.has(s)) errors.push(`${at}: source "${s}" isn't defined. Add it to this file's "sources", or cite one an earlier map defined.`);
-    if (str(n.value) && !cited.length && n.basis !== 'estimate' && n.basis !== 'view') errors.push(`${at}: has a figure ("${str(n.value)}") with no "source". Cite where it comes from, or set "basis" to "estimate" if it is your own working.`);
+    if (str(n.value) && !cited.length && !['estimate', 'view', 'unverified', ...TOOL_BASES].includes(n.basis)) errors.push(`${at}: has a figure ("${str(n.value)}") with no "source". Cite where it comes from, or set "basis" to "estimate" if it is your own working.`);
     if (n.basis === 'reported' && !cited.length) errors.push(`${at}: "basis" is reported but there is no "source".`);
+    // Money figures must rest on the company's own numbers, not on a news story about them.
+    const moneyBox = MONEY_KINDS.includes(n.kind) || (map.id === 'money' && n.kind === 'company');
+    if (moneyBox && str(n.value) && cited.length && (!given(n.basis) || n.basis === 'reported') && cited.every((s) => ['news', 'other'].includes(typeOf.get(s)))) errors.push(`${at}: the money figure "${str(n.value)}" rests only on ${cited.map((s) => SOURCE_TYPES[typeOf.get(s)].toLowerCase()).join(' and ')}. Cite the company's own filing or results (for an Indian company, its Screener page also counts). If that truly can't be found, set "basis" to "estimate" and say so in "detail".`);
     if (layout === 'columns' && !(Number.isInteger(n.col) && n.col >= 0 && n.col <= 7)) errors.push(`${at}: "col" must be a whole number from 0 (leftmost) to 7. It says which column the box sits in.`);
     if (layout === 'hub' && n.center) centers++;
     for (const [field, text] of [['label', label], ['sub', str(n.sub)], ['detail', detail]]) {
@@ -179,16 +256,17 @@ export function checkMap(map, known = new Set()) {
     }
   }
 
+  const ends = new Set([...ids, ...viewIds]); // a link or a step may point at the investor's own view
   const edges = list(map.edges);
   if (!edges.length) errors.push('"edges" is empty. A map is boxes joined by links; add the links.');
-  if (edges.length > 28) errors.push(`${edges.length} links is too many to follow. Keep it to about 20.`);
+  if (edges.length > 32) errors.push(`${edges.length} links is too many to follow. Keep it to about 20.`);
   const linked = new Set();
   const pairs = new Set();
   for (const [i, e] of edges.entries()) {
     const at = `edges[${i}]`;
     if (!e || typeof e !== 'object') { errors.push(`${at}: must be an object.`); continue; }
-    if (!ids.has(e.from)) errors.push(`${at}: "from" is ${JSON.stringify(e.from)}, which is not a box in this map.`);
-    if (!ids.has(e.to)) errors.push(`${at}: "to" is ${JSON.stringify(e.to)}, which is not a box in this map.`);
+    if (!ends.has(e.from)) errors.push(`${at}: "from" is ${JSON.stringify(e.from)}, which is not a box in this map.`);
+    if (!ends.has(e.to)) errors.push(`${at}: "to" is ${JSON.stringify(e.to)}, which is not a box in this map.`);
     if (e.from === e.to) errors.push(`${at}: joins "${e.from}" to itself.`);
     const key = `${e.from}>${e.to}`;
     if (pairs.has(key)) errors.push(`${at}: "${e.from}" to "${e.to}" is linked twice. Keep one link and put both points in its label or detail.`);
@@ -197,6 +275,8 @@ export function checkMap(map, known = new Set()) {
     if (given(e.kind) && !EDGE_KINDS[e.kind]) errors.push(`${at}: "kind" must be one of: ${Object.keys(EDGE_KINDS).join(', ')}.`);
     if (str(e.label).length > LIMITS.edgeLabel) errors.push(`${at}: label is ${str(e.label).length} characters; keep it to ${LIMITS.edgeLabel} or fewer. A verb phrase works best: "sells to", "pays", "depends on".`);
     if (given(e.weight) && !(typeof e.weight === 'number' && e.weight > 0 && e.weight <= 100)) errors.push(`${at}: "weight" must be a number from 1 to 100 (a share of the whole, used for line thickness).`);
+    if (given(e.basis) && !['reported', 'unverified'].includes(e.basis)) errors.push(`${at}: "basis" on a link is "reported" (a source confirms it) or "unverified" (widely said, but you could not confirm it).`);
+    if (e.basis === 'reported' && !list(e.source).length) errors.push(`${at}: "basis" is reported but there is no "source".`);
     for (const s of list(e.source)) if (!sources.has(s)) errors.push(`${at}: source "${s}" isn't defined.`);
     for (const w of jargonIn(str(e.label))) warnings.push(`${at}: "${w}" in label. Say it in everyday words.`);
   }
@@ -213,7 +293,7 @@ export function checkMap(map, known = new Set()) {
     if (str(st.title).length > LIMITS.stepTitle) errors.push(`${at}: "title" is ${str(st.title).length} characters; keep it to ${LIMITS.stepTitle} or fewer.`);
     const focus = list(st.focus);
     if (!focus.length) errors.push(`${at}: "focus" is missing. List the ids of the boxes this step is about.`);
-    for (const f of focus) if (!ids.has(f)) errors.push(`${at}: focus "${f}" is not a box in this map.`);
+    for (const f of focus) if (!ends.has(f)) errors.push(`${at}: focus "${f}" is not a box in this map.`);
     for (const w of jargonIn(text)) warnings.push(`${at}: "${w}". Say it in everyday words, or explain it in the same sentence.`);
   }
 
@@ -229,9 +309,86 @@ export function checkMap(map, known = new Set()) {
   return { errors, warnings };
 }
 
-/** Puts a checked map on the board, replacing one with the same id. Returns what changed. */
-export function putMap(board, map) {
+// ---- The investor's own views -------------------------------------------------------
+
+/** The views the investor still holds that sit on one map. */
+export const heldViews = (board, mapId) => list(board.views).filter((v) => !v.withdrawn && (mapId === undefined || v.map === mapId));
+
+/** The box drawn for one of the investor's views. Its words come from the view itself, never from a map file. */
+export function viewNode(v) {
+  return { id: v.id, label: v.label, kind: 'yours', sub: '', detail: v.said, value: '', basis: 'investor', source: [], col: Number.isInteger(v.col) ? v.col : 0, group: 'Your view', center: false, fact: '', was: null, view: v.id };
+}
+
+// ---- What changed between two versions of a map ---------------------------------------
+
+const NODE_FIELDS = ['label', 'kind', 'sub', 'detail', 'value', 'basis', 'col', 'group', 'center'];
+const EDGE_FIELDS = ['label', 'kind', 'weight', 'detail', 'basis'];
+const same = (a, b) => JSON.stringify(a ?? '') === JSON.stringify(b ?? '');
+
+export function diffMaps(before, after) {
+  const d = { nodes: { added: [], removed: [], changed: [] }, edges: { added: [], removed: [], changed: [] }, text: [], empty: true };
+  for (const [what, fields] of [['nodes', NODE_FIELDS], ['edges', EDGE_FIELDS]]) {
+    const b = new Map(list(before?.[what]).map((x) => [x.id, x]));
+    const a = new Map(list(after?.[what]).map((x) => [x.id, x]));
+    for (const [id, x] of a) {
+      const o = b.get(id);
+      if (!o) { d[what].added.push(id); continue; }
+      const moved = fields.filter((f) => !same(o[f], x[f]));
+      if (!same(list(o.source), list(x.source))) moved.push('source');
+      if (moved.length) d[what].changed.push({ id, fields: moved, was: o.value, now: x.value });
+    }
+    for (const [id, o] of b) if (!a.has(id)) d[what].removed.push({ id, label: o.label || id });
+  }
+  for (const f of ['question', 'summary', 'layout', 'columns', 'walkthrough']) if (!same(before?.[f], after?.[f])) d.text.push(f);
+  d.empty = !d.text.length && ['nodes', 'edges'].every((w) => !d[w].added.length && !d[w].removed.length && !d[w].changed.length);
+  return d;
+}
+
+/** A stored map as the assistant would write it: no layout, notes or view boxes. Used to edit or restore one. */
+export function toAgentMap(m) {
+  return {
+    id: m.id, title: m.title, question: m.question, summary: m.summary, layout: m.layout, columns: m.columns, tool: m.tool || '',
+    nodes: m.nodes.filter((n) => n.kind !== 'yours').map(({ was, view, ...n }) => n),
+    edges: m.edges.map(({ id, ...e }) => e),
+    walkthrough: m.walkthrough
+  };
+}
+
+/**
+ * Puts a checked map on the board, replacing one with the same id. What the board itself owns is
+ * carried over: the investor's own views, where each box sits, the answers pinned to the map, and
+ * what a figure said before it changed. `opts.exactEdges` is set when the edges are already final
+ * (an edit or a restore), so links to a view that were removed on purpose stay removed.
+ */
+export function putMap(board, map, opts = {}) {
   const base = BASE_MAPS.find((m) => m.id === map.id);
+  const prev = board.maps.find((m) => m.id === map.id) || null;
+  const now = new Date().toISOString();
+  const views = heldViews(board, map.id);
+  const viewIds = new Set(views.map((v) => v.id));
+  const prevNode = new Map(list(prev?.nodes).map((n) => [n.id, n]));
+  const nodes = list(map.nodes).filter((n) => n.kind !== 'yours' && !viewIds.has(n.id)).map((n) => {
+    const source = list(n.source);
+    const value = str(n.value);
+    const old = prevNode.get(n.id);
+    const was = old && str(old.value) && str(old.value) !== value ? { value: old.value, source: old.source, basis: old.basis, at: prev.drawnAt } : old && old.was && str(old.value) === value ? old.was : null;
+    return { id: n.id, label: str(n.label), kind: n.kind, sub: str(n.sub), detail: str(n.detail), value, basis: given(n.basis) ? n.basis : source.length ? 'reported' : '', source, col: n.col, group: str(n.group), center: !!n.center, fact: str(n.fact), was };
+  });
+  for (const v of views) nodes.push(viewNode(v));
+  const ids = new Set(nodes.map((n) => n.id));
+  const edges = list(map.edges).filter((e) => ids.has(e.from) && ids.has(e.to)).map((e) => ({ id: `${e.from}>${e.to}`, from: e.from, to: e.to, label: str(e.label), kind: given(e.kind) ? e.kind : 'flow', weight: typeof e.weight === 'number' ? e.weight : null, detail: str(e.detail), source: list(e.source), basis: given(e.basis) ? e.basis : list(e.source).length ? 'reported' : '' }));
+  if (!opts.exactEdges) for (const e of list(prev?.edges)) if ((viewIds.has(e.from) || viewIds.has(e.to)) && ids.has(e.from) && ids.has(e.to) && !edges.some((x) => x.id === e.id)) edges.push(e);
+  // Where each box sat is kept, unless it would now be in the wrong place: a box that moved to
+  // another column or group looks for a new spot, and when the columns themselves change (one
+  // added, one removed, a different arrangement) the whole map is laid out afresh.
+  const keep = opts.pos || prev?.pos || {};
+  const pos = {};
+  const colsOf = (ns) => JSON.stringify([...new Set(list(ns).map((n) => n.col ?? ''))].sort());
+  const reshaped = !opts.pos && prev && ((map.layout === 'hub' ? 'hub' : 'columns') !== prev.layout || colsOf(nodes) !== colsOf(prev.nodes));
+  for (const n of reshaped ? [] : nodes) {
+    const old = prevNode.get(n.id);
+    if (keep[n.id] && (opts.pos || !old || (old.col === n.col && (old.group || '') === (n.group || '')))) pos[n.id] = keep[n.id];
+  }
   const clean = {
     id: map.id,
     title: str(map.title) || (base ? base.title : map.id),
@@ -239,28 +396,60 @@ export function putMap(board, map) {
     summary: str(map.summary),
     layout: map.layout === 'hub' ? 'hub' : 'columns',
     columns: list(map.columns).map(str),
-    nodes: list(map.nodes).map((n) => ({
-      id: n.id, label: str(n.label), kind: n.kind, sub: str(n.sub), detail: str(n.detail), value: str(n.value),
-      basis: n.basis || (list(n.source).length ? 'reported' : ''), source: list(n.source), col: n.col, group: str(n.group), center: !!n.center
-    })),
-    edges: list(map.edges).map((e) => ({ id: `${e.from}>${e.to}`, from: e.from, to: e.to, label: str(e.label), kind: e.kind || 'flow', weight: typeof e.weight === 'number' ? e.weight : null, detail: str(e.detail), source: list(e.source) })),
-    walkthrough: list(map.walkthrough).map((s) => ({ title: str(s.title), text: str(s.text), focus: list(s.focus) })),
-    drawnAt: new Date().toISOString()
+    nodes,
+    edges,
+    walkthrough: list(map.walkthrough).map((s) => ({ title: str(s.title), text: str(s.text), focus: list(s.focus).filter((f) => ids.has(f)) })).filter((s) => s.focus.length),
+    /** Set when the whiteboard drew this map itself from the numbers table. Only its own sums may redraw it. */
+    tool: str(opts.tool ?? map.tool),
+    notes: list(prev?.notes).map((n) => ({ ...n, about: n.about && ((n.about.node && ids.has(n.about.node)) || (n.about.edge && edges.some((e) => e.id === n.about.edge))) ? n.about : null })),
+    pos,
+    changed: null,
+    drawnAt: now
   };
-  for (const s of list(map.sources)) {
-    const src = { id: s.id, title: str(s.title), url: str(s.url), publisher: str(s.publisher), date: str(s.date) };
-    const at = board.sources.findIndex((x) => x.id === s.id);
-    if (at >= 0) board.sources[at] = src; else board.sources.push(src);
-  }
+  const diff = prev ? diffMaps(prev, clean) : null;
+  // What the last change touched, so the page can point at it.
+  if (diff && !diff.empty) clean.changed = { at: now, nodes: Object.fromEntries([...diff.nodes.added.map((id) => [id, 'new']), ...diff.nodes.changed.map((c) => [c.id, 'changed'])]), edges: Object.fromEntries([...diff.edges.added.map((id) => [id, 'new']), ...diff.edges.changed.map((c) => [c.id, 'changed'])]), removed: [...diff.nodes.removed.map((r) => r.label)] };
+  else if (prev && prev.changed) clean.changed = prev.changed;
+  putSources(board, map.sources, now);
   const at = board.maps.findIndex((m) => m.id === clean.id);
-  const replaced = at >= 0;
-  if (replaced) board.maps[at] = clean; else board.maps.push(clean);
+  if (at >= 0) board.maps[at] = clean; else board.maps.push(clean);
   // Base maps keep their set order on the board, whatever order they arrive in. Extra maps follow.
   const order = (m) => { const i = BASE_MAPS.findIndex((b) => b.id === m.id); return i < 0 ? 100 : i; };
   board.maps = board.maps.map((m, i) => [m, i]).sort((a, b) => order(a[0]) - order(b[0]) || a[1] - b[1]).map(([m]) => m);
-  board.updatedAt = new Date().toISOString();
-  board.done = false;
-  return { map: clean, replaced };
+  board.updatedAt = now;
+  return { map: clean, replaced: !!prev, before: prev, diff };
+}
+
+/** Adds documents to the board's list of sources, or refreshes ones already there. */
+export function putSources(board, sources, now = new Date().toISOString()) {
+  for (const s of list(sources)) {
+    const at = board.sources.findIndex((x) => x.id === s.id);
+    const src = { id: s.id, title: str(s.title), url: str(s.url), publisher: str(s.publisher), date: str(s.date), type: given(s.type) ? s.type : hostType(str(s.url)), addedAt: at >= 0 && board.sources[at].addedAt ? board.sources[at].addedAt : now.slice(0, 10) };
+    if (at >= 0) board.sources[at] = src; else board.sources.push(src);
+  }
+}
+
+/** Brings a board saved by an older version up to date, so every field the page and the checks expect is there. */
+export function upgradeBoard(board) {
+  if (!board) return board;
+  for (const k of ['views', 'chat', 'reports', 'followUps', 'sources', 'maps', 'figures', 'lines', 'whatifs', 'peers']) if (!Array.isArray(board[k])) board[k] = [];
+  if (!board.assume || typeof board.assume !== 'object') board.assume = {};
+  if (board.debt === undefined) board.debt = null;
+  if (!board.watch || typeof board.watch !== 'object') board.watch = { pages: [], news: [] };
+  for (const k of ['pages', 'news']) if (!Array.isArray(board.watch[k])) board.watch[k] = [];
+  for (const l of board.lines) if (!Array.isArray(l.log)) l.log = [];
+  // An older board never said what kind of document each source is. Only a sure answer is filled in
+  // (a regulator, an exchange, Screener); a guess of "news" from the site alone could be wrong.
+  for (const s of board.sources) { if (s.type === undefined) { const t = hostType(s.url || ''); s.type = t === 'news' ? '' : t; } }
+  for (const m of board.maps) {
+    if (!Array.isArray(m.notes)) m.notes = [];
+    if (!m.pos || typeof m.pos !== 'object') m.pos = {};
+    if (m.changed === undefined) m.changed = null;
+    if (m.tool === undefined) m.tool = '';
+    for (const n of m.nodes) { if (n.fact === undefined) n.fact = ''; if (n.was === undefined) n.was = null; }
+    for (const e of m.edges) if (e.basis === undefined) e.basis = list(e.source).length ? 'reported' : '';
+  }
+  return board;
 }
 
 /** What still stands between this board and "done". Empty when it is complete. */

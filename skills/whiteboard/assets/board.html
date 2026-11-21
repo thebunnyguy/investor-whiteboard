@@ -19,10 +19,12 @@
         <marker id="tip-red" class="tip tip-red" viewBox="0 0 12 12" refX="10.5" refY="6" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto"><path d="M1.5 1.5 11 6 1.5 10.5 4 6Z"/></marker>
       </defs>
       <g id="link-layer"></g>
+      <g id="leaders"></g>
     </svg>
     <div id="heads"></div>
     <div id="boxes"></div>
     <div id="tags"></div>
+    <div id="notes"></div>
   </div>
 </main>
 
@@ -33,6 +35,7 @@
     <div id="about" class="about" hidden>
       <h2 id="map-question"></h2>
       <p id="map-summary"></p>
+      <button id="walk-start" class="btn btn-ink" hidden>Walk me through it</button>
     </div>
   </div>
   <nav id="tabs" class="tabs" aria-label="Maps" hidden></nav>
@@ -40,7 +43,7 @@
 
 <section id="empty" class="empty">
   <h1>Name a company.</h1>
-  <p>Ask Claude Code or Codex to explain it. Six maps get drawn here while it works: the business, the money, the supply chain, the technology, the rivals, and the case for and against.</p>
+  <p>Ask Claude Code or Codex to explain it. Six maps get drawn here while it works: the business, the money, the supply chain, the technology, the rivals, and the case for and against. After that you can ask your questions right here on the board.</p>
   <p class="empty-try">Try: <q>Explain this company on the whiteboard</q>, with the name of any company you like.</p>
 </section>
 
@@ -66,11 +69,23 @@
     <div id="status" class="status" role="status" aria-live="polite"></div>
     <p class="fine">For understanding a business. Not advice to buy or sell.</p>
   </div>
-  <div class="foot-mid"><button id="walk-start" class="btn btn-ink btn-big" hidden>Walk me through it</button></div>
+  <div class="foot-mid">
+    <div id="change" class="change" hidden role="status" aria-live="polite"></div>
+    <div id="asked" class="asked" hidden></div>
+    <div id="ask" class="ask-box" hidden>
+      <span id="ask-about" class="ask-about" hidden></span>
+      <input id="ask-input" class="ask-input" type="text" maxlength="600" autocomplete="off" aria-label="Ask a question about this company">
+      <button id="ask-send" class="btn btn-ink" type="button">Ask</button>
+    </div>
+    <p id="ask-state" class="ask-state" hidden></p>
+  </div>
   <div id="tools" class="tools" hidden>
     <button id="redraw" class="btn" title="Watch this map being drawn again">Draw again</button>
     <button id="show-key" class="btn" title="What the shapes and colours mean">Key</button>
     <button id="show-sources" class="btn" title="Where the facts come from">Sources</button>
+    <button id="show-numbers" class="btn" title="The figures behind the sums, and what they assume" hidden>Numbers</button>
+    <button id="show-checks" class="btn" title="What was checked, and what is still uncertain">Checks</button>
+    <button id="show-history" class="btn" title="Every change, and how to go back">History</button>
     <span class="zoom">
       <button id="zoom-out" class="btn btn-sq" aria-label="Zoom out">&minus;</button>
       <button id="zoom-fit" class="btn" title="Fit the whole map on screen (F)">Fit</button>
