@@ -146,7 +146,7 @@ test('profit is followed through to cash, every box adds up, and what is not kno
   assert.equal(box.left.value, 'Rs 160 crore');
   assert.equal(box.left.basis, 'worked', 'a figure the whiteboard worked out is marked as that, not as the assistant\'s estimate');
   assert.equal(box.kept.value, 'Rs 20 crore');
-  assert.match(box.kept.detail, /rose by Rs 20 crore over the year, which matches/);
+  assert.match(box.kept.detail, /rose by Rs 20 crore over the year, which agrees/);
   assert.match(built.map.edges.find((e) => e.from === 'profit' && e.to === 'ops').label, /Rs 38 crore less as cash/);
   assert.ok(built.map.edges.filter((e) => e.kind === 'money').every((e) => e.weight > 0 && e.weight <= 100));
   // An assistant cannot write one of these boxes itself.
@@ -167,7 +167,8 @@ test('profit is followed through to cash, every box adds up, and what is not kno
   burn.figures.push(yearly('shares-issued', { '2025-03': 300 }));
   const b3 = cashMap(burn);
   assert.deepEqual(toolCheck(burn, b3.map).errors, []);
-  assert.equal(b3.map.nodes.find((n) => n.id === 'left').value, 'minus Rs 150 crore');
+  const shortBy = b3.map.nodes.find((n) => n.id === 'left');
+  assert.deepEqual([shortBy.label, shortBy.value], ['Short after that spending', 'Rs 150 crore'], 'a shortfall is named as one, not shown as a minus figure under "Cash left over"');
   assert.ok(b3.map.edges.every((e) => e.kind !== 'money'));
   assert.match(b3.notes.join(' '), /used up cash/);
   assert.match(cashBridge([]).errors[0], /needs "profit" and "cash-ops"/);
@@ -233,10 +234,11 @@ test('nothing is assumed silently, units must line up, and an answer out of reac
   assert.ok(priceNeeds(noDebt, ASSUMED).errors.some((e) => /give "debt" as 0 with its source/.test(e)));
   const wild = copy(board.figures);
   series(wild, 'price').points[0].value = 480000;
-  assert.deepEqual(priceNeeds(wild, ASSUMED).needs.growth, { none: 'high' }, 'not pinned to the top of the range');
+  const out = priceNeeds(wild, ASSUMED).needs.growth;
+  assert.deepEqual([out.none, out.value, out.best.growth], ['never', undefined, 60], 'not pinned to the top of the range: no rate tried is enough, and the sum was still rising at the fastest');
   const cheap = copy(board.figures);
   series(cheap, 'price').points[0].value = 1;
-  assert.deepEqual(priceNeeds(cheap, ASSUMED).needs.growth, { none: 'low' });
+  assert.deepEqual(priceNeeds(cheap, ASSUMED).needs.growth, { none: 'always' }, 'earned at every rate tried, shrinking included');
 });
 
 test('a lender is worked out from what its shareholders can be paid, and gives its price back the same way', () => {
@@ -249,16 +251,19 @@ test('a lender is worked out from what its shareholders can be paid, and gives i
   const r = priceNeeds(figs, a);
   assert.deepEqual(r.errors, []);
   const g = r.needs.growth.value / 100;
-  let e = 1000;
-  let pv = 0;
-  for (let y = 1; y <= 8; y++) { e *= 1 + g; pv += (e * (1 - g / 0.16)) / 1.13 ** y; }
-  pv += ((e * 1.05 * (1 - 0.05 / 0.16)) / (0.13 - 0.05)) / 1.13 ** 8;
+  // By hand, through its own balance sheet: funds are profit over what it earns, and each year it pays out its profit less the rise in its funds.
+  const byHand = (rate) => { let e = 1000; let pv = 0; for (let y = 1; y <= 8; y++) { const next = e * (1 + rate); pv += (next - (next - e) / 0.16) / 1.13 ** y; e = next; } const next = e * 1.05; return pv + ((next - (next - e) / 0.16) / (0.13 - 0.05)) / 1.13 ** 8; };
+  const pv = byHand(g);
   assert.ok(Math.abs(pv - 9800) / 9800 < 0.01, `value at ${r.needs.growth.value}% is ${pv}`);
   assert.equal(r.today.earns, 16);
   // Priced at 18 times profit while earning 16 on its funds: no growth earns that, and the tool says so.
   const dear = copy(figs);
   series(dear, 'market-value').points[0].value = 18000;
-  assert.deepEqual(priceNeeds(dear, a).needs.growth, { none: 'high' });
+  // Priced at 18 times profit. A lender that earns more than its owners need is worth more the faster it grows, so one rate earns even that.
+  const steep = priceNeeds(dear, a).needs.growth;
+  assert.equal(steep.shape, 'rises');
+  assert.ok(steep.value > r.needs.growth.value && Math.abs(byHand(steep.value / 100) - 18000) / 18000 < 0.01, `the rate that earns the dearer price gives it back by hand: ${steep.value}%`);
+  for (const rate of [0.05, 0.15, 0.3, 0.5]) assert.ok(byHand(rate + 0.01) > byHand(rate), 'growing faster is never worth less to a lender that earns more than its owners need');
   assert.equal(r.target, 9800, 'a lender\'s loans are its raw material: they are not added to the price');
 });
 
@@ -277,7 +282,7 @@ test('the price map is drawn from the sums, says what the price needs, and never
   assert.match(box.grow.value, /^\d+(\.\d)?% a year for 10 years$/);
   assert.match(box.keep.value, /of every 100$/);
   assert.match(box.long.value, /^\d+ years?$/);
-  assert.equal(box.did.value, '10% last year');
+  assert.deepEqual([box.did.value, box.did.sub], ['10.1% in the latest year', 'to Mar 2025; 10.1% a year over 3 years'], 'the record names the year it runs to');
   assert.match(box.mult.detail, /Harbour Tea 26 \(growing 7% a year\)/);
   assert.match(box.assume.detail, /An owner needs 12% a year.*You set "return" yourself/);
   assert.match(box.w1.detail, /You asked: "What if tea stays dear\?".*The map's own answer is unchanged/);
@@ -444,13 +449,13 @@ test('the whiteboard draws profit-to-cash, the price map and debt itself, and no
   const price = await wb(['price', '-'], JSON.stringify({ assume, peers: [{ name: 'Harbour Tea', multiple: 26, growth: 7, source: AR }] }));
   assert.equal(price.code, 0, price.err);
   assert.match(price.out, /Priced at Rs 480 a share, Rs 6,000 crore for all the shares \(1 Jul 2025\); the business itself Rs 5,850 crore/);
-  assert.match(price.out, /that price needs sales to grow [\d.]+% a year for 10 years/);
+  assert.match(price.out, /Under the assumptions set, sales must grow [\d.]+% a year for 10 years\./);
   assert.match(price.out, /Never as what the shares are worth, a target, or a reason to buy or sell/);
   assert.match((await wb(['price', '-'], JSON.stringify({ assume: { return: { value: 15, why: 'The assistant would rather use fifteen.' } } }))).err, /The investor set "return" to 12 themselves/);
 
   const tried = await wb(['whatif', 'What if dear tea takes three points off?', 'margin=13', '--label', 'If dear tea takes 3 points', '--theirs', 'What if dear tea takes three points off what it keeps?']);
   assert.equal(tried.code, 0, tried.err);
-  assert.match(tried.out, /What if "If dear tea takes 3 points": [\d.]+% a year/);
+  assert.match(tried.out, /What if "If dear tea takes 3 points": the growth needed moves from [\d.]+% to [\d.]+% a year/);
   assert.match((await wb(['whatif', 'Nonsense', 'colour=3', '--label', 'x'])).err, /"colour=3" is not an assumption/);
   let s = await state();
   const priceMapNow = s.board.maps.find((m) => m.id === 'price');

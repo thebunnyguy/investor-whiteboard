@@ -121,7 +121,7 @@ Colour is decided by the kind of box, so choose kinds by what the thing *is*:
 
 **The investor's own view:** when they have stated one (`wb view add`), it sits on this map as its own violet box, "Your view", in their words. You do not write that box and cannot change it. Your `claim` and `pillar` boxes still say what the evidence shows, even where that differs. Link the evidence and risks that bear on their view to its id (`"to": "v1"`, `supports` or `threatens`), and mention it in one walk-through step ("Your own view sits beside this: ..."), stating plainly whether the evidence so far is for it, against it or mixed.
 
-**Never:** a buy, sell or hold view, a price target, what a share is worth, or a size to own. This map is a way to think about the company. Say so in the first step. What today's price asks of the business is a separate map the tool draws (**What the price needs**), and it never says whether the price is right.
+**Never:** a buy, sell or hold view, a price target, what a share is worth, or a size to own. This map is a way to think about the company. Say so in the first step. What today's price asks of the business (**What the price needs**), and what a share comes to if things go badly, fairly or well (**What it could be worth**), are separate maps the tool draws. Neither says whether the price is right.
 
 ---
 
@@ -131,12 +131,17 @@ Follow-up questions get their own map with any `id` you choose (`suppliers-detai
 
 ## Maps the tool draws itself
 
-Three maps are never written by you. The tool works them out from the numbers table and draws them, so every figure on them can be traced to a number with a source, or to an assumption with a name beside it. Their ids are taken: `cash`, `price`, `debt`.
+Six maps are never written by you. The tool works them out from the numbers table, or from what you record, and draws them, so everything on them can be traced to a document, or to an assumption with a name beside it. Their ids are taken: `cash`, `price`, `value`, `debt`, `promises`, `forces`.
 
 | Map | Command | Question it answers | What you supply |
 |---|---|---|---|
 | **Profit to cash** | `wb cash` | How much of the profit turned into cash, and where did the cash go? | `profit`, `cash-ops`, `capex` and the uses of cash, for one year |
 | **What the price needs** | `wb price -` | What has to happen for today's share price to be earned? | The price, the accounts, and assumptions, each with a reason |
+| **What it could be worth** | `wb value -` | What would a share be worth if the business does poorly, fairly or well? | Three cases, each with a reason. Only when the investor asks |
 | **Debt** | `wb debt -` | What does it owe, when is it due, and what can it pay with? | Each repayment and its date, from the notes to the accounts |
+| **Promises kept** | `wb promises -` | Does management do what it says it will, when it says it will? | What was promised, for when, and what came of it, each with its document |
+| **Outside forces** | `wb forces -` | What outside its control helps or hurts it, and where? | What is happening, its source, and the boxes and links it touches |
 
-A figure on these maps is marked "worked out" (the tool's arithmetic on figures from the table) or "assumed" (an assumption, with who set it). They redraw themselves when the numbers change. To change one, change the numbers or the assumptions; an edit is refused.
+A figure on these maps is marked "worked out" (the tool's arithmetic on figures from the table) or "assumed" (an assumption, with who set it). They redraw themselves when what they rest on changes. To change one, change the numbers, the assumptions or the record; an edit is refused.
+
+An outside force also puts a small blue label on each box and link it touches, on that box's own map ("Tariffs: hurts"). You do not draw those. If you remove a box a force points at, point the force at the right one with `wb forces -`.

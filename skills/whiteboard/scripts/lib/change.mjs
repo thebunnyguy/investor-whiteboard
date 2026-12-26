@@ -2,14 +2,13 @@
 // checking the evidence, pinning an answer to the board, and reconciling new documents with what
 // was drawn before. Everything here is plain arithmetic on the board, so the tests can run it
 // without a server.
-import { LIMITS, VIEW_STANDINGS, checkMap, given, heldViews, isId, list, str, toAgentMap } from './model.mjs';
-import { LINE_STATES, checkNumbers, lineWords, mergeNumbers, periodName, series, testLine, withUnit } from './sums.mjs';
+import { TOOL_DRAW } from './draw.mjs';
+import { FORCE_STALE, forceMoved, forceRows, planForces } from './forces.mjs';
+import { LIMITS, TOOL_FROM, TOOL_MAPS, VIEW_STANDINGS, checkMap, given, heldViews, isId, list, str, toAgentMap } from './model.mjs';
+import { planPromises, promiseMoved, promiseMoves, promiseRows, tally } from './promises.mjs';
+import { LINE_STATES, auditNumbers, checkNumbers, lineWords, mergeNumbers, monthsApart, latest as newestOf, periodName, series, spanOf, testLine, withUnit } from './sums.mjs';
+import { cap, count, joinAnd } from './words.mjs';
 
-const WORDS = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
-/** "two new links", "one box": small numbers as words, the way a person would say them. */
-export const count = (n, one, many = `${one}s`) => `${n >= 0 && n < 10 ? WORDS[n] : n} ${n === 1 ? one : many}`;
-const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
-const joinAnd = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
 const clone = (v) => JSON.parse(JSON.stringify(v));
 
 // ---- Editing part of a map ---------------------------------------------------------
@@ -88,9 +87,11 @@ export function mergePatches(patches) {
     for (const f of ['title', 'question', 'summary', 'columns', 'walkthrough']) if (p?.[f] !== undefined) out[f] = p[f];
   }
   // Several changes to one box become one.
+  // An entry that is not an object, or names no box, is kept as it is so the check that follows can refuse it by name.
   const byId = new Map();
-  for (const u of out.nodes.update) byId.set(u.id, { ...(byId.get(u.id) || {}), ...u });
-  out.nodes.update = [...byId.values()];
+  const odd = [];
+  for (const u of out.nodes.update) { if (u && typeof u === 'object' && u.id) byId.set(u.id, { ...(byId.get(u.id) || {}), ...u }); else odd.push(u); }
+  out.nodes.update = [...byId.values(), ...odd];
   const seen = new Set();
   out.sources = out.sources.filter((s) => s && !seen.has(s.id) && seen.add(s.id));
   return out;
@@ -176,6 +177,9 @@ export function runChecks(board, today = new Date()) {
   const tooOld = cutoff.toISOString().slice(0, 10);
   const seen = new Map();
   for (const m of board.maps) {
+    // The promises and the outside forces are lists with their own checks, further down. What their
+    // boxes show is a copy of something already counted.
+    if (['promises', 'forces'].includes(m.tool)) continue;
     for (const n of m.nodes) {
       if (n.kind === 'yours') continue;
       if (n.basis === 'unverified') counts.unverified++;
@@ -238,9 +242,59 @@ export function runChecks(board, today = new Date()) {
     const shown = node && node.value ? numberIn(node.value) : null;
     if (shown !== null && t.latest && Math.abs(shown - t.latest.value) > Math.max(0.5, Math.abs(t.latest.value) * 0.01)) add('conflict', l.map, `"${node.label}" shows ${node.value}, but the newest reading in the numbers table is ${withUnit(t.latest.value, s.unit)} (${periodName(t.latest.period, s.every)}). Change the box to match.`, node.id);
   }
+  // What management promised: how the record stands, and any date that passed without a word.
+  const promises = promiseRows(board, today);
+  const record = tally(promises);
+  if (record.late + record.moved + record.missed + record.dropped) add('promise', 'promises', `${record.words}${record.settled && record.few ? ' That is too few to judge anyone by.' : ''}`, 'record');
+  // A date that has passed with nothing recorded: one never moved, or one that was pushed back and has passed again.
+  for (const p of promises.filter((x) => x.state === 'silent' || x.overdue > 0)) add('promise', 'promises', `"${p.label}": ${p.text} Look for it in the newest results or call.`, p.id);
+  // What is outside its control: does each one still point at something, and is what it says still fresh?
+  const forces = forceRows(board, today);
+  for (const f of forces) {
+    if (f.basis === 'unverified') counts.unverified++;
+    for (const t of f.touches.filter((x) => x.gone)) add('force', 'forces', `"${f.label}" points at a ${t.node ? 'box' : 'link'} that is no longer on the ${t.mapTitle} map. It needs pointing at the right one.`, f.id);
+    if (f.old) add('old', 'forces', `What is said about "${f.label}" ${f.oldWhy}. Things outside a company can change quickly, so anything older than ${FORCE_STALE} months needs another look.`, f.id);
+  }
+  // The range of what a share could be worth is only as good as the price it is set against.
+  // A map the whiteboard draws is only as good as the last time it could be worked out. One saved by an earlier version, or left behind by
+  // a change it could not follow, still shows what it showed then. That is said here, by name, until it can be drawn again.
+  for (const m of board.maps.filter((x) => x.tool && TOOL_DRAW[x.tool])) {
+    let trial;
+    try { trial = TOOL_DRAW[m.tool](board, ...(['promises', 'forces'].includes(m.tool) ? [today] : [])); } catch (e) { trial = { errors: [String(e && e.message ? e.message : e)] }; }
+    if (trial.errors.length) add('conflict', m.id, `The "${TOOL_MAPS[m.tool]}" map cannot be worked out from what is recorded now, so it still shows what it showed before: ${trial.errors[0]}`);
+  }
+  // A map of the investor's or the assistant's own that carries a name the whiteboard now uses for one of its own maps.
+  for (const m of board.maps.filter((x) => !x.tool && Object.hasOwn(TOOL_MAPS, x.id))) add('conflict', m.id, `This board has a map of its own called "${m.id}" (${m.title}), drawn before the whiteboard kept a map by that name. Draw it again under another id, so the two cannot overwrite each other.`);
+  // Readings already in the table that the rules for a new reading would refuse. The sums would be wrong on them.
+  for (const t of auditNumbers(board.figures, today)) add('conflict', null, t);
+  if (board.maps.some((m) => m.tool === 'value')) {
+    const priced = newestOf(series(board.figures, 'price')) || newestOf(series(board.figures, 'market-value'));
+    if (priced && priced.period.length === 10 && (today - new Date(priced.period)) / 86400000 > 30) add('old', 'value', `The share price on this board is from ${periodName(priced.period, 'point')}. A newer one would change how much room for error each case leaves.`, 'price');
+  }
+  // The price maps start their sums from the latest year in the table. When the price they are set against is much
+  // newer, the answers lean: what a share comes to reads low, and the growth the price needs reads high.
+  if (board.maps.some((m) => ['price', 'value'].includes(m.tool))) {
+    const start = newestOf(series(board.figures, board.assume?.method?.value === 'lender' || board.assume?.method === 'lender' ? 'profit' : 'sales'));
+    const quote = newestOf(series(board.figures, 'price')) || newestOf(series(board.figures, 'market-value'));
+    const gap = start && quote ? monthsApart(start.period, quote.period) : 0;
+    if (gap > 9) add('old', 'price', `The sums on the price maps start from the ${periodName(start.period, spanOf(series(board.figures, board.assume?.method?.value === 'lender' || board.assume?.method === 'lender' ? 'profit' : 'sales'), start.period) === 'twelve' ? 'twelve' : 'year')}, ${count(gap, 'month')} before the price they are set against. Put the latest twelve months into the numbers table, so the answers do not rest on an old year.`, 'assume');
+  }
+  // The Debt map and the numbers table must not tell two stories about how much it owes.
+  if (board.debt && board.maps.some((m) => m.tool === 'debt')) {
+    const s = series(board.figures, 'debt');
+    const table = newestOf(s);
+    // What it owes with no single repayment date (lease debts, say) is given beside the loans, and counts here.
+    const owed = list(board.debt.due).reduce((t, x) => t + (typeof x.amount === 'number' ? x.amount : 0), 0) + (typeof board.debt.other?.amount === 'number' ? board.debt.other.amount : 0);
+    if (table && s.unit === board.debt.unit && Math.abs(owed - table.value) > Math.max(owed, table.value) * 0.03) add('conflict', 'debt', owed < table.value
+      ? `The Debt map lists ${withUnit(owed, s.unit)} owed, but the numbers table counts ${withUnit(table.value, s.unit)} (${periodName(table.period, 'point')}). If the rest is lease debts or other borrowing with no single date to repay by, give it as "other" on the Debt map. If not, check which is right. The price maps use the table's figure.`
+      : `The Debt map lists ${withUnit(owed, s.unit)} owed, more than the ${withUnit(table.value, s.unit)} in the numbers table (${periodName(table.period, 'point')}). The price maps use the table's figure. Check which is right.`, 'owed');
+  }
   const newest = list(board.sources).map((s) => s.date || '').sort().at(-1) || '';
   if (newest && /^\d{4}-\d{2}-\d{2}$/.test(newest) && (today - new Date(newest)) / 86400000 > 120) add('old', null, `The newest document on this board is from ${newest}. Newer results may be out.`);
-  return { at: today.toISOString(), asOf: newest, counts, issues, lines };
+  // The same thing is never said twice.
+  const said = new Set();
+  const once = issues.filter((x) => { const k = `${x.map}|${x.text}`; if (said.has(k)) return false; said.add(k); return true; });
+  return { at: today.toISOString(), asOf: newest, counts, issues: once, lines, promises, record, forces };
 }
 
 /** Every figure on the board with where it comes from and how old that is, oldest first. The list to re-check when new documents arrive. */
@@ -289,9 +343,12 @@ export function putNote(board, a) {
 export function pushVersion(versions, v) {
   const n = (versions.at(-1)?.n || 0) + 1;
   versions.push({ n, at: new Date().toISOString(), mapId: v.mapId, title: v.map?.title || v.mapId, action: v.action, note: str(v.note).slice(0, LIMITS.changeNote), summary: str(v.summary), by: v.by || null, ref: v.ref || n, batch: v.batch || null, map: clone(v.map) });
-  // A long history is trimmed from the old end, but the only copy of a map is never dropped.
+  // A long history is trimmed from the old end, but the only copy of a map is never dropped. Maps
+  // redrawn only because another one changed go first: they can be worked out again.
+  const later = (x, k) => versions.some((y, j) => j > k && y.mapId === x.mapId);
   while (versions.length > 150) {
-    const i = versions.findIndex((x, k) => versions.some((y, j) => j > k && y.mapId === x.mapId));
+    const echo = versions.findIndex((x, k) => x.action === 'follow' && later(x, k));
+    const i = echo >= 0 ? echo : versions.findIndex(later);
     if (i < 0) break;
     versions.splice(i, 1);
   }
@@ -300,7 +357,8 @@ export function pushVersion(versions, v) {
 
 /** Which version an undo goes back to. Undoing twice goes back two changes, not back and forth. */
 export function undoTarget(versions, mapId) {
-  const cur = versions.filter((v) => !mapId || v.mapId === mapId).at(-1);
+  // A map the whiteboard redrew only because another one changed is not the change to undo.
+  const cur = versions.filter((v) => (mapId ? v.mapId === mapId : v.action !== 'follow')).at(-1);
   if (!cur) return { error: mapId ? `The "${mapId}" map has not been drawn, so there is nothing to undo.` : 'Nothing has been drawn yet, so there is nothing to undo.' };
   const target = versions.filter((v) => v.mapId === cur.mapId && v.n < cur.ref).at(-1);
   if (!target) return { error: `The ${cur.title} map has no earlier version to go back to.` };
@@ -324,6 +382,8 @@ const bigMove = (was, now) => { const a = numberIn(was); const b = numberIn(now)
  *     confirmed: ["map/node"],                      // looked at again against this document, unchanged
  *     edits: [{ map, ...patch }],                   // boxes or links to add, change or remove
  *     numbers: [{ id, points: [{ period, value }] }], // new readings for the numbers table, from this document
+ *     promises: { results, moved, add, remove },    // what it says about earlier promises, and any new ones
+ *     forces: { update, add, remove },              // what it says about things outside the company
  *     views: [{ id, standing, note }] }             // what it means for each of the investor's own views
  */
 export function planReconcile(board, doc) {
@@ -343,7 +403,7 @@ export function planReconcile(board, doc) {
   const find = (mapId, nodeId, at) => {
     const m = board.maps.find((x) => x.id === mapId);
     if (!m) { errors.push(`${at}: there is no "${mapId}" map on the board.`); return null; }
-    if (m.tool) { errors.push(`${at}: the ${m.title} map is worked out by the whiteboard from the numbers table. Give the new figures under "numbers" and it works itself out again.`); return null; }
+    if (m.tool) { errors.push(`${at}: the ${m.title} map is worked out by the whiteboard from ${TOOL_FROM[m.tool].from}. ${TOOL_FROM[m.tool].bring} and it works itself out again.`); return null; }
     const n = m.nodes.find((x) => x.id === nodeId);
     if (!n) { errors.push(`${at}: there is no box "${nodeId}" in the ${m.title} map.`); return null; }
     if (n.kind === 'yours') { errors.push(`${at}: "${nodeId}" is the investor's own view. Say what the document means for it under "views", not "changes".`); return null; }
@@ -382,19 +442,34 @@ export function planReconcile(board, doc) {
   }
   for (const [i, e] of list(d.edits).entries()) {
     if (!e || !board.maps.some((m) => m.id === e.map)) { errors.push(`edits[${i}]: "map" must name a map on the board.`); continue; }
-    if (board.maps.find((m) => m.id === e.map).tool) { errors.push(`edits[${i}]: the ${e.map} map is worked out by the whiteboard from the numbers table and cannot be edited by hand.`); continue; }
+    const tool = board.maps.find((m) => m.id === e.map).tool;
+    if (tool) { errors.push(`edits[${i}]: the ${e.map} map is worked out by the whiteboard from ${TOOL_FROM[tool].from} and cannot be edited by hand. ${TOOL_FROM[tool].bring} and it works itself out again.`); continue; }
     patchFor(e.map).push(e);
   }
   // New readings for the numbers table come from the same document unless they say otherwise.
   let figures = null;
   let readings = 0;
+  let restated = 0; // a reading that was already there and now says something else
   if (d.numbers !== undefined) {
     const input = { figures: list(d.numbers).map((f) => (f && typeof f === 'object' ? { ...f, points: list(f.points).map((p) => (p && typeof p === 'object' && p.source === undefined && p.basis !== 'estimate' ? { ...p, source: [src.id] } : p)) } : f)) };
     const c = checkNumbers(input, { ...board, sources: [...board.sources.filter((s) => s.id !== src.id), src] });
     for (const e of c.errors) errors.push(`numbers: ${e}`);
     warnings.push(...c.warnings);
-    if (!c.errors.length) { const merged = mergeNumbers(board.figures, input); figures = merged.figures; readings = merged.changes.length; }
+    if (!c.errors.length) { const merged = mergeNumbers(board.figures, input); figures = merged.figures; readings = merged.changes.filter((x) => x.was === null).length; restated = merged.changes.length - readings; }
   }
+
+  // What the document says about promises made earlier, and about things outside the company. Both
+  // rest on this document unless they name another, and see the new readings above.
+  const withDoc = { ...board, sources: [...board.sources.filter((s) => s.id !== src.id), { ...src, type: src.type || '' }] };
+  const records = {};
+  const record = (part, plan, onto) => {
+    if (d[part] === undefined) return;
+    const r = plan(d[part], onto, { source: src.id, figures: figures || board.figures });
+    for (const e of r.errors) errors.push(`${part}: ${e}`);
+    for (const w of r.warnings) warnings.push(`${part}: ${w}`);
+    records[part] = r;
+  };
+  record('promises', planPromises, withDoc);
 
   // The investor's own views are never edited here. But each one must be looked at: say what the
   // new document means for it, even when the answer is "nothing".
@@ -425,6 +500,9 @@ export function planReconcile(board, doc) {
     plans.push({ mapId, map });
   }
   if (errors.length) return { errors, warnings };
+  // Where an outside force lands is looked up on the maps as this document leaves them, so it can touch a box the same document adds.
+  record('forces', planForces, { ...withDoc, maps: board.maps.map((m) => { const p = plans.find((x) => x.mapId === m.id); return p ? { ...p.map, nodes: [...p.map.nodes, ...m.nodes.filter((n) => n.kind === 'yours')] } : m; }) });
+  if (errors.length) return { errors, warnings };
 
   // Reported figures that rest only on older documents and were not looked at this time.
   const dateOf = new Map(board.sources.map((s) => [s.id, s.date || '']));
@@ -437,14 +515,18 @@ export function planReconcile(board, doc) {
   const report = {
     id: `r${Date.now().toString(36)}`, at: new Date().toISOString(),
     source: { id: src.id, title: str(src.title), publisher: str(src.publisher), date: str(src.date), url: str(src.url) },
-    headline, material, minor, confirmed, notChecked, views, maps: plans.map((p) => p.mapId), readings, lines: []
+    headline, material, minor, confirmed, notChecked, views, maps: plans.map((p) => p.mapId), readings, restated, lines: [], promises: [], forces: records.forces ? records.forces.moves : []
   };
   // Which lines being watched moved because of the new readings: the test, not the assistant, says so.
   if (figures) {
     const was = new Map(runChecks(board).lines.map((l) => [l.id, l.state]));
     report.lines = runChecks({ ...board, figures }).lines.filter((l) => was.get(l.id) !== l.state).map((l) => ({ id: l.id, name: l.name, by: l.by, was: was.get(l.id) || 'short', now: l.state, text: l.text, said: l.said, means: l.means, map: l.map, node: l.node }));
   }
-  return { errors, warnings, plans, report, figures };
+  // A promise can be settled by a new number as well as by what the document says about it.
+  const promises = records.promises ? records.promises.promises : null;
+  report.promises = promiseMoves(board.promises, promises || board.promises, board.figures, figures || board.figures);
+  report.newPromises = records.promises ? records.promises.added.map((id) => { const p = promises.find((x) => x.id === id); return { id, label: p.label, by: periodName(p.by, 'point'), text: p.what }; }) : [];
+  return { errors, warnings, plans, report, figures, promises, forces: records.forces ? records.forces.forces : null, sources: [src, ...list(d.promises?.sources), ...list(d.forces?.sources)] };
 }
 
 /** One line that moved, in a sentence. An investor's own line is reported as met, never as an instruction to act. */
@@ -459,8 +541,11 @@ export function briefReport(r) {
   if (r.confirmed) rest.push(`${count(r.confirmed, 'figure')} confirmed unchanged`);
   if (r.notChecked.length) rest.push(`${count(r.notChecked.length, 'figure')} not looked at this time (oldest from ${r.notChecked.map((x) => x.asOf).filter(Boolean).sort()[0] || 'an undated document'})`);
   if (rest.length) lines.push(`${cap(joinAnd(rest))}.`);
-  if (r.readings) lines.push(`${cap(count(r.readings, 'reading'))} added to the numbers table.`);
+  if (r.readings || r.restated) lines.push(`${[r.readings ? `${cap(count(r.readings, 'reading'))} added to the numbers table` : '', r.restated ? `${r.readings ? '' : cap('')}${count(r.restated, 'reading')} restated${r.readings ? '' : ' in the numbers table'}` : ''].filter(Boolean).join(', and ')}.`.replace(/^./, (c) => c.toUpperCase()));
   for (const l of list(r.lines)) lines.push(lineMoved(l));
+  for (const p of list(r.promises)) lines.push(promiseMoved(p));
+  for (const p of list(r.newPromises)) lines.push(`A new promise is recorded: "${p.label}", by ${p.by}. ${p.text}`);
+  for (const f of list(r.forces)) lines.push(forceMoved(f));
   for (const v of r.views) lines.push(`Your view "${v.label}" stands as you said it. ${VIEW_STANDINGS[v.standing]}${v.was !== v.standing ? ` (before: ${VIEW_STANDINGS[v.was].toLowerCase()})` : ''}: ${v.note}`);
   if (r.maps.length) lines.push(`Earlier versions of ${count(r.maps.length, 'map')} are kept.`);
   return lines;

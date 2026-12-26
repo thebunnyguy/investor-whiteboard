@@ -14,7 +14,13 @@ export const BASE_MAPS = [
 ];
 
 /** Every kind of box, with the plain name the page shows and the marker colour it is drawn in. */
-export const NODE_KINDS = {
+/**
+ * A lookup table with nothing in it but what is written here. A plain object also answers to "constructor"
+ * and "toString", which is how a made-up kind, effect or assumption could pass for one of these.
+ */
+export const table = (o) => Object.assign(Object.create(null), o);
+
+export const NODE_KINDS = table({
   company: { name: 'The company', ink: 'solid' },
   product: { name: 'What it sells', ink: 'ink' },
   process: { name: 'What it does', ink: 'ink' },
@@ -42,40 +48,64 @@ export const NODE_KINDS = {
   note: { name: 'Note', ink: 'ink' },
   // The investor's own view, in their words. Only the "view" commands create or change one.
   yours: { name: 'Your view', ink: 'violet' },
-  // Boxes only the whiteboard itself draws, on the maps it works out from the numbers table.
+  // Boxes only the whiteboard itself draws, on the maps it works out itself. "key" is what the Key
+  // calls a colour when several kinds share one name.
   price: { name: 'Price today', ink: 'solid' },
   needs: { name: 'What the price needs', ink: 'mark' },
   assumed: { name: 'Assumption', ink: 'blue' },
-  whatif: { name: 'What if', ink: 'ink' }
-};
-/** Kinds and bases that only a map drawn by the whiteboard's own sums may use. */
-export const TOOL_KINDS = ['price', 'needs', 'assumed', 'whatif'];
+  whatif: { name: 'What if', ink: 'ink' },
+  case: { name: 'One way it could go', ink: 'blue' },
+  worth: { name: 'What it could be worth', ink: 'mark' },
+  room: { name: 'Room for error', ink: 'ink' },
+  rule: { name: 'Your own rule', ink: 'violet' },
+  promise: { name: 'What was promised', ink: 'ink' },
+  kept: { name: 'What happened', ink: 'green', key: 'Kept on time' },
+  slipped: { name: 'What happened', ink: 'mark', key: 'Late, pushed back, or no answer yet' },
+  broken: { name: 'What happened', ink: 'red', key: 'Not kept, or dropped' },
+  notdue: { name: 'What happened', ink: 'ink', key: 'Not due yet, or just fallen due' },
+  record: { name: 'Taken together', ink: 'solid' },
+  force: { name: 'Outside its control', ink: 'blue' },
+  place: { name: 'Where it lands', ink: 'ink' }
+});
+/** Kinds and bases that only a map the whiteboard draws itself may use. */
+export const TOOL_KINDS = ['price', 'needs', 'assumed', 'whatif', 'case', 'worth', 'room', 'rule', 'promise', 'kept', 'slipped', 'broken', 'notdue', 'record', 'force', 'place'];
 export const TOOL_BASES = ['worked', 'assumed'];
-/** The maps the whiteboard draws itself, from the numbers table. The assistant supplies numbers and assumptions, never these boxes. */
-export const TOOL_MAPS = { cash: 'Profit to cash', price: 'What the price needs', debt: 'Debt' };
+/** The maps the whiteboard draws itself. The assistant supplies what they are drawn from, never these boxes. */
+export const TOOL_MAPS = table({ cash: 'Profit to cash', price: 'What the price needs', value: 'What it could be worth', debt: 'Debt', promises: 'Promises kept', forces: 'Outside forces' });
+/** What each of those maps is drawn from, how to get it drawn, how to change what it shows, and where a new document's news about it goes. */
+const NUMBERS = { from: 'the numbers table', bring: 'Give the new figures under "numbers"' };
+export const TOOL_FROM = table({
+  cash: { ...NUMBERS, draw: 'put the figures in with "numbers -", then run "cash"', change: 'change the numbers ("numbers -")' },
+  price: { ...NUMBERS, draw: 'put the figures in with "numbers -", then send the assumptions with "price -"', change: 'change the numbers ("numbers -") or the assumptions ("price -")' },
+  value: { ...NUMBERS, draw: 'set the assumptions with "price -", then send the three cases with "value -"', change: 'change the numbers ("numbers -"), the assumptions ("price -") or the cases ("value -")' },
+  debt: { ...NUMBERS, draw: 'send what must be repaid and when with "debt -"', change: 'change the numbers ("numbers -") or the repayments ("debt -")' },
+  promises: { from: 'the promises recorded', bring: 'Give what happened under "promises"', draw: 'send what was promised, for when, and what happened with "promises -"', change: 'record what happened, or a new date, with "promises -"' },
+  forces: { from: 'the outside forces recorded', bring: 'Give what has changed under "forces"', draw: 'send what is happening outside the company, and what it touches, with "forces -"', change: 'change what is recorded with "forces -"' }
+});
 
-export const EDGE_KINDS = {
+export const EDGE_KINDS = table({
   flow: 'Goods, services or work moving from one to the other',
   money: 'Money moving from one to the other',
   depends: 'One needs the other to work',
   competes: 'They fight for the same buyers',
   supports: 'One makes the other more likely',
   threatens: 'One puts the other at risk'
-};
+});
 
-export const BASIS = { reported: 'Reported', estimate: 'Estimate', view: 'Opinion', unverified: 'Not confirmed', investor: 'Your view', worked: 'Worked out', assumed: 'Assumption' };
+export const BASIS = table({ reported: 'Reported', estimate: 'Estimate', view: 'Opinion', unverified: 'Not confirmed', investor: 'Your view', worked: 'Worked out', assumed: 'Assumption' });
 
-/** What kind of document a source is. Money figures need one of the first four. */
-export const SOURCE_TYPES = { filing: 'Official filing', company: 'Company document', exchange: 'Stock exchange', data: 'Data site', news: 'News', other: 'Other' };
+/** What kind of document a source is. Money figures need one of the first four. "official" is for what happens outside the company: a central bank's decision, a tax notice, a regulator's order. */
+export const SOURCE_TYPES = table({ filing: 'Official filing', company: 'Company document', exchange: 'Stock exchange', data: 'Data site', official: 'Government or regulator', news: 'News', other: 'Other' });
 export const STRONG_SOURCES = ['filing', 'company', 'exchange', 'data'];
 export const MONEY_KINDS = ['revenue', 'cost', 'profit', 'cash'];
-export const VIEW_STANDINGS = { untested: 'Not tested yet', supported: 'The evidence supports it', mixed: 'The evidence is mixed', contradicted: 'The evidence goes against it' };
+export const VIEW_STANDINGS = table({ untested: 'Not tested yet', supported: 'The evidence supports it', mixed: 'The evidence is mixed', contradicted: 'The evidence goes against it' });
 
 // Sites whose kind is known. Used to fill in a missing "type" and to warn when the stated one looks wrong.
 const HOSTS = [
   [/(^|\.)(sec\.gov|sebi\.gov\.in)$/, 'filing'],
   [/(^|\.)(bseindia\.com|nseindia\.com|londonstockexchange\.com|hkexnews\.hk|asx\.com\.au|jpx\.co\.jp|euronext\.com)$/, 'exchange'],
   [/(^|\.)screener\.in$/, 'data'],
+  [/(^|\.)(rbi\.org\.in|gov|gov\.[a-z]{2}|europa\.eu|bankofengland\.co\.uk)$/, 'official'],
   [/(^|\.)(reuters\.com|bloomberg\.com|ft\.com|wsj\.com|cnbc\.com|indiatimes\.com|livemint\.com|moneycontrol\.com|business-standard\.com|thehindubusinessline\.com|financialexpress\.com|businesstoday\.in|ndtvprofit\.com|forbes\.com|fortune\.com|marketwatch\.com|barrons\.com|seekingalpha\.com|fool\.com|yahoo\.com|investing\.com)$/, 'news']
 ];
 export function hostType(url) {
@@ -90,11 +120,15 @@ const JARGON = ['EBITDA', 'EBIT', 'CAGR', 'TAM', 'capex', 'opex', 'ROCE', 'ROE',
 const EXPLAINS = /\(|\bmeans\b|\bthat is\b|\bwhich is\b|\bie\b|\bi\.e\./i;
 
 export const str = (v) => (typeof v === 'string' ? v.trim() : '');
-export const isId = (v) => typeof v === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(v);
+/** A short name for a map, a box or a series. Words every object answers to ("constructor", "valueOf") are not names: they break whatever looks things up by name. */
+export const isId = (v) => typeof v === 'string' && /^[a-z0-9][a-z0-9_-]{0,39}$/.test(v) && !(v in Object.prototype);
 export const list = (v) => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
 // `wb show` prints every field, with "" or null where nothing was given. Those count as not given,
 // so a map printed by `show` can be edited and sent straight back.
 export const given = (v) => v !== undefined && v !== null && v !== '';
+
+/** A date on this computer's calendar, as YYYY-MM-DD. The clock in London is hours behind India's: a date taken from it is still yesterday's at two in the morning. */
+export const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 export function slug(text) {
   return String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'board';
@@ -103,7 +137,7 @@ export function slug(text) {
 export function newBoard({ name, ticker, exchange, line, agent, sample } = {}) {
   const now = new Date().toISOString();
   return {
-    id: `${slug(name)}-${now.slice(0, 10)}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `${slug(name)}-${localDay()}-${Math.random().toString(36).slice(2, 6)}`,
     company: { name: str(name), ticker: str(ticker), exchange: str(exchange), line: str(line) },
     agent: agent || null,
     status: '',
@@ -133,14 +167,22 @@ export function newBoard({ name, ticker, exchange, line, agent, sample } = {}) {
     whatifs: [],
     /** Rivals to set the company's price beside. */
     peers: [],
+    /** The three cases the value range is worked out from (careful, middle, hopeful), each with who set it and why. */
+    cases: {},
+    /** How much room for error the investor asks for, in their words. Only they set it. */
+    room: null,
     /** What must be repaid and when, for the debt map. */
     debt: null,
+    /** What management said it would do, for when, and what happened. What was first promised is never rewritten. */
+    promises: [],
+    /** What is happening outside the company's control, and the boxes and links it touches. */
+    forces: [],
     /** Pages watched for new documents while the board is open, and what has turned up. */
     watch: { pages: [], news: [] }
   };
 }
 
-function jargonIn(text) {
+export function jargonIn(text) {
   if (!text || EXPLAINS.test(text)) return [];
   return JARGON.filter((w) => new RegExp(`(^|[^A-Za-z])${w.replace(/[/.]/g, '\\$&')}([^A-Za-z]|$)`, /^[A-Z/]+$/.test(w) ? '' : 'i').test(text));
 }
@@ -163,8 +205,8 @@ export function checkSources(sources, existing = []) {
     if (given(s.url) && !/^https?:\/\/\S+$/i.test(str(s.url))) errors.push(`${at}: "url" must start with http:// or https://.`);
     const guess = hostType(str(s.url));
     if (given(s.type) && !SOURCE_TYPES[s.type]) errors.push(`${at}: "type" must be one of: ${Object.keys(SOURCE_TYPES).join(', ')}.`);
-    else if (!given(s.type) && !guess) errors.push(`${at}: "type" is missing. Say what kind of document it is: filing (lodged with a regulator), company (its own report, results or presentation), exchange, data (a data site such as Screener), news or other.`);
-    else if (given(s.type) && guess && guess !== s.type && !(guess === 'exchange' && s.type === 'filing')) warnings.push(`${at}: marked "${s.type}", but ${new URL(str(s.url)).hostname} is usually ${SOURCE_TYPES[guess].toLowerCase()}. If it is a copy of the original document, prefer the regulator's or the company's own copy.`);
+    else if (!given(s.type) && !guess) errors.push(`${at}: "type" is missing. Say what kind of document it is: filing (lodged with a regulator), company (its own report, results or presentation), exchange, data (a data site such as Screener), official (a government or central bank notice), news or other.`);
+    else if (given(s.type) && guess && guess !== s.type && !(guess === 'exchange' && s.type === 'filing') && !(['filing', 'official'].includes(guess) && ['filing', 'official'].includes(s.type))) warnings.push(`${at}: marked "${s.type}", but ${new URL(str(s.url)).hostname} is usually ${SOURCE_TYPES[guess].toLowerCase()}. If it is a copy of the original document, prefer the regulator's or the company's own copy.`);
     if (!str(s.date)) warnings.push(`${at}: no "date". Give the date of the document, so the board can say how old its facts are.`);
     else if (!/^\d{4}(-\d{2}(-\d{2})?)?$/.test(str(s.date))) warnings.push(`${at}: write "date" as YYYY-MM-DD (or just the year).`);
     const old = list(existing).find((x) => x.id === s.id);
@@ -229,15 +271,15 @@ export function checkMap(map, ctx = {}) {
     if (detail.length < 20) errors.push(`${at}: "detail" is missing or too short. Write one to three plain sentences: what this is and why it matters.`);
     else if (detail.length > LIMITS.detail) errors.push(`${at}: "detail" is ${detail.length} characters; keep it to ${LIMITS.detail} or fewer.`);
     if (str(n.value).length > LIMITS.value) errors.push(`${at}: "value" is ${str(n.value).length} characters; keep it to ${LIMITS.value} or fewer, for example "62% of sales".`);
-    if (given(n.basis) && (!BASIS[n.basis] || n.basis === 'investor' || (TOOL_BASES.includes(n.basis) && !byTool))) errors.push(`${at}: "basis" must be reported, estimate, view or unverified.`);
+    if (given(n.basis) && (!BASIS[n.basis] || ([...TOOL_BASES, 'investor'].includes(n.basis) && !byTool))) errors.push(`${at}: "basis" must be reported, estimate, view or unverified.`);
     if (given(n.fact) && !isId(n.fact)) errors.push(`${at}: "fact" must be a short lowercase key, the same on every box that shows this figure.`);
     const cited = list(n.source);
     for (const s of cited) if (!sources.has(s)) errors.push(`${at}: source "${s}" isn't defined. Add it to this file's "sources", or cite one an earlier map defined.`);
-    if (str(n.value) && !cited.length && !['estimate', 'view', 'unverified', ...TOOL_BASES].includes(n.basis)) errors.push(`${at}: has a figure ("${str(n.value)}") with no "source". Cite where it comes from, or set "basis" to "estimate" if it is your own working.`);
+    if (str(n.value) && !cited.length && !['estimate', 'view', 'unverified', 'investor', ...TOOL_BASES].includes(n.basis)) errors.push(`${at}: has a figure ("${str(n.value)}") with no "source". Cite where it comes from, or set "basis" to "estimate" if it is your own working.`);
     if (n.basis === 'reported' && !cited.length) errors.push(`${at}: "basis" is reported but there is no "source".`);
     // Money figures must rest on the company's own numbers, not on a news story about them.
     const moneyBox = MONEY_KINDS.includes(n.kind) || (map.id === 'money' && n.kind === 'company');
-    if (moneyBox && str(n.value) && cited.length && (!given(n.basis) || n.basis === 'reported') && cited.every((s) => ['news', 'other'].includes(typeOf.get(s)))) errors.push(`${at}: the money figure "${str(n.value)}" rests only on ${cited.map((s) => SOURCE_TYPES[typeOf.get(s)].toLowerCase()).join(' and ')}. Cite the company's own filing or results (for an Indian company, its Screener page also counts). If that truly can't be found, set "basis" to "estimate" and say so in "detail".`);
+    if (moneyBox && str(n.value) && cited.length && (!given(n.basis) || n.basis === 'reported') && cited.every((s) => ['official', 'news', 'other'].includes(typeOf.get(s)))) errors.push(`${at}: the money figure "${str(n.value)}" rests only on ${cited.map((s) => SOURCE_TYPES[typeOf.get(s)].toLowerCase()).join(' and ')}. Cite the company's own filing or results (for an Indian company, its Screener page also counts). If that truly can't be found, set "basis" to "estimate" and say so in "detail".`);
     if (layout === 'columns' && !(Number.isInteger(n.col) && n.col >= 0 && n.col <= 7)) errors.push(`${at}: "col" must be a whole number from 0 (leftmost) to 7. It says which column the box sits in.`);
     if (layout === 'hub' && n.center) centers++;
     for (const [field, text] of [['label', label], ['sub', str(n.sub)], ['detail', detail]]) {
@@ -367,12 +409,13 @@ export function putMap(board, map, opts = {}) {
   const views = heldViews(board, map.id);
   const viewIds = new Set(views.map((v) => v.id));
   const prevNode = new Map(list(prev?.nodes).map((n) => [n.id, n]));
+  const tool = str(opts.tool ?? map.tool);
   const nodes = list(map.nodes).filter((n) => n.kind !== 'yours' && !viewIds.has(n.id)).map((n) => {
     const source = list(n.source);
     const value = str(n.value);
     const old = prevNode.get(n.id);
     const was = old && str(old.value) && str(old.value) !== value ? { value: old.value, source: old.source, basis: old.basis, at: prev.drawnAt } : old && old.was && str(old.value) === value ? old.was : null;
-    return { id: n.id, label: str(n.label), kind: n.kind, sub: str(n.sub), detail: str(n.detail), value, basis: given(n.basis) ? n.basis : source.length ? 'reported' : '', source, col: n.col, group: str(n.group), center: !!n.center, fact: str(n.fact), was };
+    return { id: n.id, label: str(n.label), kind: n.kind, sub: str(n.sub), detail: str(n.detail), value, basis: given(n.basis) ? n.basis : source.length ? 'reported' : '', source, col: n.col, group: str(n.group), center: !!n.center, fact: str(n.fact), was, ...(tool && n.see ? { see: n.see } : {}) };
   });
   for (const v of views) nodes.push(viewNode(v));
   const ids = new Set(nodes.map((n) => n.id));
@@ -399,8 +442,8 @@ export function putMap(board, map, opts = {}) {
     nodes,
     edges,
     walkthrough: list(map.walkthrough).map((s) => ({ title: str(s.title), text: str(s.text), focus: list(s.focus).filter((f) => ids.has(f)) })).filter((s) => s.focus.length),
-    /** Set when the whiteboard drew this map itself from the numbers table. Only its own sums may redraw it. */
-    tool: str(opts.tool ?? map.tool),
+    /** Set when the whiteboard drew this map itself. Only the whiteboard may redraw it. A box on it may carry "see": where on the board it points. */
+    tool,
     notes: list(prev?.notes).map((n) => ({ ...n, about: n.about && ((n.about.node && ids.has(n.about.node)) || (n.about.edge && edges.some((e) => e.id === n.about.edge))) ? n.about : null })),
     pos,
     changed: null,
@@ -432,9 +475,9 @@ export function putSources(board, sources, now = new Date().toISOString()) {
 /** Brings a board saved by an older version up to date, so every field the page and the checks expect is there. */
 export function upgradeBoard(board) {
   if (!board) return board;
-  for (const k of ['views', 'chat', 'reports', 'followUps', 'sources', 'maps', 'figures', 'lines', 'whatifs', 'peers']) if (!Array.isArray(board[k])) board[k] = [];
-  if (!board.assume || typeof board.assume !== 'object') board.assume = {};
-  if (board.debt === undefined) board.debt = null;
+  for (const k of ['views', 'chat', 'reports', 'followUps', 'sources', 'maps', 'figures', 'lines', 'whatifs', 'peers', 'promises', 'forces']) if (!Array.isArray(board[k])) board[k] = [];
+  for (const k of ['assume', 'cases']) if (!board[k] || typeof board[k] !== 'object') board[k] = {};
+  for (const k of ['debt', 'room']) if (board[k] === undefined) board[k] = null;
   if (!board.watch || typeof board.watch !== 'object') board.watch = { pages: [], news: [] };
   for (const k of ['pages', 'news']) if (!Array.isArray(board.watch[k])) board.watch[k] = [];
   for (const l of board.lines) if (!Array.isArray(l.log)) l.log = [];

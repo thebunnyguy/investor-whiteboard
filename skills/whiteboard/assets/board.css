@@ -47,7 +47,7 @@ ul { list-style: none; }
 .box-kind { display: block; font-size: 11.5px; line-height: 1.3; color: var(--m, var(--soft)); font-weight: 500; margin-bottom: 3px; }
 .box-label { display: block; font-size: 15.5px; line-height: 1.25; font-weight: 600; letter-spacing: -0.005em; overflow-wrap: anywhere; }
 .box-sub { display: block; margin-top: 3px; font-size: 12.5px; line-height: 1.38; color: var(--soft); overflow-wrap: anywhere; }
-.box-value { display: inline-flex; align-items: baseline; gap: 6px; margin-top: 8px; padding: 1px 8px 2px; border-radius: 7px; background: var(--wash, #f0f2f5); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.box-value { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; margin-top: 8px; padding: 1px 8px 2px; border-radius: 7px; background: var(--wash, #f0f2f5); font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .box-basis { font-weight: 500; font-size: 11px; color: var(--soft); }
 .box-value.is-estimate { background: transparent; outline: 1.5px dashed var(--faint); outline-offset: -1.5px; }
 
@@ -69,16 +69,27 @@ ul { list-style: none; }
 .box.is-unsure { border-style: dashed; }
 .box-chip { display: inline-block; margin-top: 7px; padding: 0 7px 1px; border-radius: 7px; border: 1.5px dashed var(--faint); font-size: 11.5px; color: var(--soft); }
 .link.is-unsure.is-drawn .link-line { stroke-dasharray: 2 7; stroke-opacity: 0.75; }
-.tag.is-unsure::after { content: " ?"; font-weight: 700; color: var(--ink); }
+.tag .is-unsure::after { content: "\00A0?"; font-weight: 700; color: var(--ink); }
 
 /* A line being watched, and where it stands right now */
 .box-line, .state { display: inline-block; margin-top: 7px; padding: 0 7px 1px; border-radius: 7px; border: 1.5px solid var(--faint); font-size: 11.5px; font-weight: 600; line-height: 1.5; color: var(--ink); background: var(--board); }
 .box-value + .box-line { margin-left: 6px; }
-.box-line.is-clear, .state.is-clear { border-color: var(--green); color: var(--green); background: var(--green-wash); }
-.box-line.is-close, .state.is-close { border-color: var(--ink); background: var(--hl); }
-.box-line.is-crossed, .state.is-crossed { border-color: var(--red); background: var(--red); color: #fff; }
+.box-line.is-clear, .state.is-clear, .state.is-kept { border-color: var(--green); color: var(--green); background: var(--green-wash); }
+.box-line.is-close, .state.is-close, .state.is-slipped { border-color: var(--ink); background: var(--hl); }
+.box-line.is-crossed, .state.is-crossed, .state.is-broken { border-color: var(--red); background: var(--red); color: #fff; }
 .box-line.is-short, .state.is-short { border-style: dashed; color: var(--soft); }
 .state { margin: 0 8px 0 0; }
+
+/* Something outside the company that pushes on a box or link. Blue, like everything outside; which way it pushes is said in words. */
+.pushes { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; }
+.push { display: inline-block; padding: 0 7px 1px; border-radius: 7px; border: 1.5px solid var(--blue); font-size: 11.5px; line-height: 1.5; color: var(--ink); background: var(--board); }
+.push b { font-weight: 600; }
+.push.is-unsure { border-style: dashed; }
+.push.is-helps b { color: var(--green); }
+.push.is-hurts b { color: var(--red); }
+.tag .pushes { justify-content: center; margin-top: 3px; }
+.tag .push { white-space: nowrap; }
+.tag .pushes:first-child { margin-top: 0; }
 
 /* What the last change touched */
 .box-badge { position: absolute; right: -8px; top: -10px; padding: 0 7px 1px; border-radius: 8px; background: var(--hl); border: 1.5px solid var(--ink); font-size: 11px; font-weight: 600; line-height: 1.5; color: var(--ink); }
@@ -200,7 +211,8 @@ ul { list-style: none; }
 .zoom { display: inline-flex; gap: 4px; margin-left: 6px; }
 
 /* Asking a question on the board */
-.foot-mid { display: grid; justify-items: center; gap: 5px; width: min(540px, 40vw); }
+/* One column that never grows past its own width: a long waiting question is cut with an ellipsis, it does not widen the box and push the Ask button away. */
+.foot-mid { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 5px; width: min(540px, 40vw); min-width: 0; }
 .ask-box { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 5px 5px 10px; background: var(--board); border: 2px solid var(--ink); border-radius: 14px; box-shadow: 0 6px 18px rgba(29, 31, 39, 0.1); }
 .ask-box:focus-within { box-shadow: 0 0 0 4px var(--hl); }
 .ask-input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font: inherit; font-size: 15px; color: var(--ink); padding: 5px 2px; }
@@ -208,14 +220,14 @@ ul { list-style: none; }
 .ask-about { flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px 3px; border-radius: 8px; background: var(--hl); font-size: 12.5px; font-weight: 500; }
 .ask-state { font-size: 12px; color: var(--soft); background: var(--board); padding: 0 6px; border-radius: 5px; text-align: center; }
 .ask-state.is-on::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--green); }
-.asked { display: grid; gap: 4px; width: 100%; }
-.asked button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 10px; border: 1.5px dashed var(--ink); border-radius: 10px; background: var(--board); font-size: 13px; text-align: left; }
-.asked button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.asked { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; width: 100%; min-width: 0; }
+.asked button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 4px 10px; border: 1.5px dashed var(--ink); border-radius: 10px; background: var(--board); font-size: 13px; text-align: left; }
+.asked button span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asked button b { flex: none; font-weight: 600; }
 
 /* One line saying what just changed, with the way back */
-.change { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px 7px 13px; background: var(--hl-soft); border: 2px solid var(--ink); border-radius: 12px; font-size: 13px; line-height: 1.4; }
-.change span { flex: 1; }
+.change { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 7px 8px 7px 13px; background: var(--hl-soft); border: 2px solid var(--ink); border-radius: 12px; font-size: 13px; line-height: 1.4; }
+.change span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .change .btn { flex: none; padding: 3px 10px; font-size: 12.5px; }
 
 /* History, checks and what a new document changed */
@@ -230,6 +242,9 @@ ul { list-style: none; }
 .moved { font-variant-numeric: tabular-nums; font-weight: 600; }
 .moved s { font-weight: 400; color: var(--soft); }
 .p-quote { margin-top: 14px; padding: 10px 14px; border-left: 4px solid var(--violet); background: var(--violet-wash); border-radius: 0 10px 10px 0; font-size: 15.5px; line-height: 1.55; font-style: italic; }
+.p-said { padding: 9px 13px; border-left: 4px solid var(--ink); background: #f1f3f6; border-radius: 0 10px 10px 0; font-size: 14.5px; line-height: 1.55; }
+.p-said::before { content: "\201C"; }
+.p-said::after { content: "\201D"; }
 .p-was { margin-top: 8px; font-size: 13px; color: var(--soft); }
 .count { display: inline-block; min-width: 18px; margin-left: 6px; padding: 0 5px; border-radius: 9px; background: var(--hl); border: 1.5px solid var(--ink); font-size: 11.5px; font-weight: 600; line-height: 1.45; text-align: center; }
 
@@ -280,8 +295,9 @@ body.is-walking .foot-mid, body.is-walking .tools, body.is-walking .foot-left, b
 .toast { position: fixed; left: 50%; top: 18px; transform: translateX(-50%); z-index: 12; pointer-events: none; }
 .toast span { display: block; padding: 7px 14px; border-radius: 10px; background: var(--ink); color: #fff; font-size: 13.5px; }
 
-/* With the details open on a wide window, the question box and tools move out from under them. */
+/* With the details open on a wide window, the map names, the question box and the tools move out from under them. */
 @media (min-width: 901px) {
+  body.has-panel .top { right: min(390px, 100vw); }
   body.has-panel .foot { right: min(390px, 100vw); grid-template-columns: auto 1fr; }
   body.has-panel .tools { display: none; }
   body.has-panel .foot-mid { width: min(520px, 100%); justify-self: center; }
@@ -297,10 +313,14 @@ body.is-walking .foot-mid, body.is-walking .tools, body.is-walking .foot-left, b
   .co-line { margin-top: 2px; font-size: 12.5px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
   .about { margin-top: 6px; padding-top: 5px; border-top-width: 1.5px; }
   .about h2 { font-size: 14.5px; }
-  .about p { display: none; }
+  /* The summary carries what the map found and what it is not (a forecast, a target), so it stays, in small type. */
+  .about p { margin-top: 3px; font-size: 12.5px; line-height: 1.35; }
   .tabs { max-width: none; justify-content: flex-start; gap: 0 1px; padding: 3px 5px; border-radius: 11px; }
   .tab { padding: 4px 7px; font-size: 13px; }
   .tab kbd { display: none; }
+  /* Many maps: one row that slides sideways, so they don't take the room the map needs. */
+  .tabs.is-many { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; max-width: 100%; }
+  .tabs.is-many .tab { flex: none; }
   .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 0 10px 10px; }
   .foot-left { flex: 1 0 100%; max-width: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
   .follow { margin: 0; }
@@ -308,7 +328,7 @@ body.is-walking .foot-mid, body.is-walking .tools, body.is-walking .foot-left, b
   .status { padding: 4px 9px; font-size: 12.5px; }
   .fine { margin: 0; flex-basis: 100%; }
   .btn-big { padding: 7px 13px; font-size: 14px; border-radius: 10px; }
-  .foot-mid { order: -1; flex: 1 0 100%; width: auto; }
+  .foot-mid { order: -1; flex: 1 0 100%; width: auto; max-width: 100%; }
   .ask-input { font-size: 14px; padding: 3px 2px; }
   .about .btn { margin-top: 6px; padding: 3px 10px; font-size: 12.5px; }
   .change { font-size: 12.5px; }

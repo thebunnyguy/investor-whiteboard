@@ -6,7 +6,9 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BASE_MAPS, VERSION } from './lib/model.mjs';
+import { EFFECTS, FORCE_KINDS } from './lib/forces.mjs';
+import { BUILD } from './lib/build.mjs';
+import { BASE_MAPS, VERSION, localDay } from './lib/model.mjs';
 import { PATHS, ensureHome, readAsked, readHistory, readJson, readProfile, readViews, remember } from './lib/store.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -50,7 +52,16 @@ The whiteboard's own sums (it does the arithmetic; you give it numbers with sour
   price                        Work it out again with the assumptions already set
   whatif "<what is tried>" <name>=<number> ... --label "<short name>" [--theirs "<their words>"]
                                Try other assumptions beside the baseline, which never moves.  whatif | whatif drop <id>
+  value <file.json | ->        Give three cases (careful, middle, hopeful), each with a reason; draws "What it could be worth"
+  value                        Work it out again. Always a range over three cases, never one number
   debt <file.json | ->         Give what must be repaid and when; draws the Debt map
+
+What management said, and what is outside its control (you record it with sources; the tool judges, counts and draws)
+  promises <file.json | ->     Record what was promised, for when, and what happened. The tool says kept, late or not kept
+  promises                     How each one stands today
+  forces <file.json | ->       Record interest rates, currency, tariffs, regulation, subsidies and the like, and tie each
+                               to the boxes and links it touches
+  forces                       What is recorded, and where it lands
 
 New documents
   watch add <address> [--what "<what the page lists>"]
@@ -114,27 +125,51 @@ async function health(info) {
   } catch { return null; }
 }
 
-async function ensureServer({ start = true } = {}) {
+async function ensureServer({ start = true, stopping = false } = {}) {
   ensureHome();
   let info = readJson(PATHS.server);
   let alive = await health(info);
-  // A server left running from an older copy of the plugin is replaced, so the page and the rules always match.
-  if (alive && alive.version !== VERSION) {
+  // A server left running from an older copy of the plugin is replaced, so the page and the rules always match. The version number alone
+  // cannot say that, because a copy can change without it moving. So the code itself is stamped, and a server with another stamp is replaced.
+  // The board that was on its wall is put back on the new one's.
+  let wall = null;
+  let old = false;
+  if (alive && (alive.version !== VERSION || alive.build !== BUILD)) {
+    if (stopping) return { info, alive, started: false }; // it is about to be stopped anyway, whichever copy it is
+    old = true;
+    wall = alive.board || null;
     try { process.kill(info.pid, 'SIGTERM'); } catch { /* already stopped */ }
     await new Promise((r) => setTimeout(r, 400));
     alive = null;
   }
   if (alive) return { info, alive, started: false };
-  if (!start) return { info: null, alive: null, started: false };
-  try { fs.unlinkSync(PATHS.server); } catch { /* no stale file */ }
-  const child = spawn(process.execPath, [path.join(HERE, 'server.mjs')], { detached: true, stdio: 'ignore', env: process.env });
-  child.unref();
-  for (let i = 0; i < 40; i++) {
+  // A command that only looks (status) starts nothing. But one that has just stopped an older server puts a current one in its place,
+  // so a page that is open is not left with nothing behind it.
+  if (!start && !old) return { info: null, alive: null, started: false };
+  // Two commands sent at the same moment must not each start a server. The first takes a lock; the second waits for the first one's server.
+  const lock = `${PATHS.server}.starting`;
+  const take = () => { try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx' }); return true; } catch { return false; } };
+  let mine = take();
+  if (!mine) { try { if (Date.now() - fs.statSync(lock).mtimeMs > 15000) { fs.unlinkSync(lock); mine = take(); } } catch { /* another command cleared it first */ } }
+  const release = () => { if (mine) { try { fs.unlinkSync(lock); } catch { /* already gone */ } } };
+  if (mine) {
+    try { fs.unlinkSync(PATHS.server); } catch { /* no stale file */ }
+    const child = spawn(process.execPath, [path.join(HERE, 'server.mjs')], { detached: true, stdio: 'ignore', env: process.env });
+    child.unref();
+  }
+  for (let i = 0; i < 60; i++) {
     await new Promise((r) => setTimeout(r, 150));
     info = readJson(PATHS.server);
     alive = await health(info);
-    if (alive) return { info, alive, started: true };
+    if (alive) {
+      release();
+      if (wall && mine) {
+        try { await fetch(`http://127.0.0.1:${info.port}/api/cmd`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-whiteboard-token': info.token }, body: JSON.stringify({ cmd: 'load', id: wall }) }); alive = (await health(info)) || alive; } catch { /* the board is saved; it can be loaded by hand */ }
+      }
+      return { info, alive, started: true };
+    }
   }
+  release();
   throw new Error('The whiteboard server did not start. Check that Node 18 or newer is installed, then try: open.');
 }
 
@@ -157,6 +192,9 @@ function fail(lines) {
   for (const l of [].concat(lines)) console.error(l);
   process.exitCode = 1;
 }
+
+/** A moment on this computer's clock, as "2026-12-31 20:30". */
+const localStamp = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? String(iso || '') : `${localDay(d)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 
 function report(res, okLine) {
   if (!res.ok) {
@@ -236,9 +274,19 @@ What to do:
 }
 
 const readJsonArg = (file, what) => {
-  try { return JSON.parse(readInput(file)); } catch (err) { fail([`${what} is not valid JSON (${err.message}).`, 'Check for a missing comma or quote, then run the command again.']); return undefined; }
+  let v;
+  try { v = JSON.parse(readInput(file)); } catch (err) { fail([`${what} is not valid JSON (${err.message}).`, 'Check for a missing comma or quote, then run the command again.']); return undefined; }
+  // Every command that reads a file takes one object. "null", a bare list or a number is a slip, and is said to be one here.
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) { fail([`${what} must hold one JSON object, in curly brackets: { ... }.`]); return undefined; }
+  return v;
 };
 const moved = (res) => { if (res.moved?.length) { console.log('Lines being watched that moved. Tell the investor, in plain words, and never as advice to act:'); for (const l of res.moved) console.log(`  - ${l}`); } };
+
+const printPromise = (p) => console.log(`  ${p.id.padEnd(4)} ${p.name.padEnd(27)} by ${p.by}${p.due !== p.by ? ` (now ${p.due})` : ''}  ${p.label}\n         ${p.text}`);
+const printForce = (f) => {
+  console.log(`  ${f.id.padEnd(4)} ${f.label}  [${f.kind}${f.basis === 'unverified' ? ', not confirmed' : f.asOf ? `, from ${f.asOf}` : ''}${f.old ? ', getting old' : ''}]\n         ${f.now}${f.level ? ` ${f.level.text}.` : ''}`);
+  for (const t of f.touches) console.log(`         ${EFFECTS[t.effect].name.toLowerCase()} ${t.map}/${t.node || t.edge}${t.gone ? ' (NO LONGER ON THE BOARD: point it at the right one)' : ''}: ${t.how}`);
+};
 
 const readInput = (file) => (file === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(path.resolve(file), 'utf8'));
 
@@ -316,7 +364,7 @@ async function main() {
 
     case 'say': {
       const { res } = await send('say', { text: args._.join(' ') }, args);
-      report(res, 'Shown.');
+      report(res, args._.join(' ').length > 160 ? 'Shown, cut to its first 160 characters.' : 'Shown.');
       return;
     }
 
@@ -351,6 +399,7 @@ async function main() {
 
     case 'restore': {
       if (!args._[0]) return fail('Give the version number (see: history): restore <number>');
+      if (!/^\d+$/.test(String(args._[0]))) return fail(`"${args._[0]}" is not a version number. See them with: history`);
       const { res } = await send('restore', { n: Number(args._[0]) }, args);
       report(res, res.summary || 'Put back.');
       return;
@@ -360,7 +409,7 @@ async function main() {
       const { res } = await send('history', { map: args._[0] }, args);
       if (!res.ok) return void report(res, '');
       if (!res.versions.length) { console.log('No changes yet.'); return; }
-      for (const v of res.versions) console.log(`${String(v.n).padStart(3)}  ${v.at.slice(0, 16).replace('T', ' ')}  ${v.mapId.padEnd(12)} ${v.summary || v.action}${v.note ? `  (${v.note})` : ''}`);
+      for (const v of res.versions) console.log(`${String(v.n).padStart(3)}  ${localStamp(v.at)}  ${v.mapId.padEnd(12)} ${v.summary || v.action}${v.note ? `  (${v.note})` : ''}`);
       console.log('\nGo back one change: undo [map]. Put any version back: restore <number>. Nothing is ever lost: putting a version back is itself a change you can undo.');
       return;
     }
@@ -373,7 +422,7 @@ async function main() {
       const clear = (c.lines || []).filter((l) => l.state === 'clear').length;
       if (c.lines?.length) console.log(`Lines being watched: ${c.lines.length}, of which ${clear} clear.`);
       if (!c.issues.length) { console.log('Nothing else to flag.'); return; }
-      const names = { conflict: 'Figures that disagree', sum: 'Money that does not add up', gap: 'Thesis points with nothing for or against', line: 'Lines being watched', old: 'Getting old', view: "The investor's own views" };
+      const names = { conflict: 'Figures that disagree', sum: 'Money that does not add up', gap: 'Thesis points with nothing for or against', force: 'Outside forces pointing at nothing', line: 'Lines being watched', promise: 'What management promised', old: 'Getting old', view: "The investor's own views" };
       for (const level of Object.keys(names)) {
         const some = c.issues.filter((i) => i.level === level);
         if (!some.length) continue;
@@ -396,6 +445,8 @@ async function main() {
         for (const f of res.figures) { const last = [...f.points].sort((a, b) => a.period.localeCompare(b.period)).at(-1); console.log(`  ${f.id.padEnd(16)} ${f.every.padEnd(8)} ${String(last ? last.value : '-').padEnd(12)} ${f.unit.padEnd(12)} ${(last ? last.period : '').padEnd(11)} ${f.name}`); }
       }
       if (res.lines?.length) { console.log('\nLines being watched (the tool tests them; new readings move them):'); for (const l of res.lines) console.log(`  ${l.id}  ${l.state.padEnd(8)} ${l.by === 'investor' ? "[the investor's own] " : ''}${l.name}: ${l.rule}`); }
+      if (res.promises?.length) { console.log('\nWhat management promised (what happened goes under "promises" in the reconciliation):'); for (const p of res.promises) printPromise(p); }
+      if (res.forces?.length) { console.log('\nOutside forces (what has changed goes under "forces" in the reconciliation):'); for (const f of res.forces) printForce(f); }
       console.log('\nLook for anything the company has published after the newest document, then: reconcile -');
       return;
     }
@@ -465,7 +516,7 @@ async function main() {
       const { res } = await send('chat', {}, args);
       if (!res.ok) return void report(res, '');
       if (!res.chat.length) { console.log('Nothing has been asked on the board yet.'); return; }
-      for (const c of res.chat) console.log(`${c.id}  ${c.at.slice(0, 16).replace('T', ' ')}  [${c.state}]${c.map ? ` (${c.map}${c.node ? `/${c.node}` : c.edge ? `/${c.edge}` : ''})` : ''}  ${c.text}${c.answer ? `\n      -> ${c.answer.text}` : ''}`);
+      for (const c of res.chat) console.log(`${c.id}  ${localStamp(c.at)}  [${c.state}]${c.map ? ` (${c.map}${c.node ? `/${c.node}` : c.edge ? `/${c.edge}` : ''})` : ''}  ${c.text}${c.answer ? `\n      -> ${c.answer.text}` : ''}`);
       return;
     }
 
@@ -503,7 +554,9 @@ async function main() {
       if (input === undefined) return;
       const { res } = await send('numbers', { input }, args);
       if (!report(res, res.ok ? `Numbers table updated: ${res.added} new reading${res.added === 1 ? '' : 's'}${res.restated.length ? `, ${res.restated.length} restated (${res.restated.map((c) => `${c.id} ${c.period}: ${c.was} to ${c.now}`).join('; ')}). What each said before is kept` : ''}.` : '')) return;
+      if ((res.dropped || []).length) console.log(`Taken out of the table: ${res.dropped.join('; ')}.`);
       for (const l of res.redrawn) console.log(l);
+      for (const p of res.promises || []) console.log(`  - ${p}`);
       moved(res);
       problems(res);
       return;
@@ -544,6 +597,7 @@ async function main() {
       if (!report(res, res.ok ? `${res.summary} (${res.period})` : '')) return;
       if (res.notes.length) { console.log('What it shows:'); for (const n of res.notes) console.log(`  - ${n}`); }
       if (res.missing.length) console.log(`Not in the numbers table for that year, so left off the map: ${res.missing.join(', ')}. Add them with: numbers -`);
+      if (res.wrong.length) console.log(`Left off the map because the figure has the wrong sign: ${res.wrong.join(', ')}. Put it in again as a plain amount, with no minus: numbers -`);
       return;
     }
 
@@ -577,6 +631,48 @@ async function main() {
       return;
     }
 
+    case 'value': {
+      const file = args._[0];
+      const input = file ? readJsonArg(file, 'The cases file') : {};
+      if (input === undefined) return;
+      const { res } = await send('value', { input }, args);
+      if (report(res, res.ok ? res.lines.join('\n') : '')) console.log('The map "What it could be worth" is on the board.');
+      return;
+    }
+
+    case 'promises': {
+      const file = args._[0];
+      const input = file ? readJsonArg(file, 'The promises file') : undefined;
+      if (file && input === undefined) return;
+      const { res } = await send('promises', { input }, args);
+      if (!res.ok) return void report(res, '');
+      if (!file && !res.rows.length) { console.log('No promises are recorded yet. Look in the last few years of results calls and annual reports for things management said it would do by a date, then: promises -'); return; }
+      if (file) report(res, res.summary);
+      for (const m of res.moves || []) console.log(`  - ${m}`);
+      console.log(res.record.words + (res.record.settled && res.record.few ? ' That is too few to judge anyone by.' : ''));
+      for (const p of res.rows) printPromise(p);
+      if (file) problems(res);
+      const silent = res.rows.filter((p) => p.state === 'silent' || p.overdue > 0);
+      const [byNumber, byWord] = [silent.filter((p) => p.test), silent.filter((p) => !p.test)];
+      if (byWord.length) console.log(`Look for what became of ${byWord.map((p) => p.id).join(', ')}: the date has passed. Record it under "results", with the document that says so.`);
+      if (byNumber.length) console.log(`${byNumber.map((p) => p.id).join(', ')}: the date has passed and the number settles it. Put the reported reading into the numbers table with: numbers -`);
+      return;
+    }
+
+    case 'forces': {
+      const file = args._[0];
+      const input = file ? readJsonArg(file, 'The outside forces file') : undefined;
+      if (file && input === undefined) return;
+      const { res } = await send('forces', { input }, args);
+      if (!res.ok) return void report(res, '');
+      if (!file && !res.rows.length) { console.log(`No outside forces are recorded yet. Give the ones that really touch this company with: forces -  Each one has a "kind": ${Object.keys(FORCE_KINDS).join(', ')}.`); return; }
+      if (file) report(res, res.summary);
+      for (const m of res.moves || []) console.log(`  - ${m}`);
+      for (const f of res.rows) printForce(f);
+      if (file) { problems(res); console.log('Each one is marked on the boxes and links it touches, and the map "Outside forces" shows them together.'); }
+      return;
+    }
+
     case 'debt': {
       const file = args._[0];
       const input = file ? readJsonArg(file, 'The debt file') : undefined;
@@ -594,7 +690,7 @@ async function main() {
         const w = res.watch;
         if (!w.pages.length) { console.log(`No pages are being watched. Newest document on the board: ${res.asOf || 'none dated'}.\nAdd the page where the company lists its results and filings: watch add <address> --what "<what it lists>"`); return; }
         console.log('Watched while the board is open (about every six hours, and whenever you run: watch check):');
-        for (const p of w.pages) console.log(`  ${p.url}${p.what ? `  (${p.what})` : ''}\n      ${p.error ? `Trouble: ${p.error}` : p.lastAt ? `last read ${p.lastAt.slice(0, 16).replace('T', ' ')}` : 'not read yet'}`);
+        for (const p of w.pages) console.log(`  ${p.url}${p.what ? `  (${p.what})` : ''}\n      ${p.error ? `Trouble: ${p.error}` : p.lastAt ? `last read ${localStamp(p.lastAt)}` : 'not read yet'}`);
         if (w.news.length) { console.log('Turned up and not yet dealt with:'); for (const n of w.news) console.log(`  ${n.id}  ${n.url}\n      text on the page: "${n.title}"`); }
         else console.log('Nothing new has turned up.');
         return;
@@ -633,7 +729,7 @@ async function main() {
 
     case 'follow': {
       const { res } = await send('follow', { questions: args._ }, args);
-      report(res, 'Follow-up questions are on the board.');
+      report(res, `Follow-up questions are on the board.${args._.length > 4 ? ' Only the first four are kept.' : ''}${args._.some((q) => String(q).trim().length > 140) ? ' Each is cut to its first 140 characters.' : ''}`);
       return;
     }
 
@@ -652,14 +748,16 @@ async function main() {
     case 'boards': {
       const { res } = await send('boards', {}, args);
       if (!res.boards.length) { console.log('No saved boards yet.'); return; }
-      for (const b of res.boards) console.log(`${b.id}  ${b.company}${b.ticker ? ` (${b.ticker})` : ''}  ${b.updatedAt.slice(0, 10)}  ${b.maps.length} maps${b.done ? '' : ', unfinished'}`);
+      for (const b of res.boards) console.log(`${b.id}  ${b.company}${b.ticker ? ` (${b.ticker})` : ''}  ${localDay(new Date(b.updatedAt))}  ${b.maps.length} maps${b.done ? '' : ', unfinished'}`);
       return;
     }
 
     case 'load': {
       if (!args._[0]) return fail('Give the board id (see: boards): load <board-id>');
       const { res } = await send('load', { id: args._[0] }, args);
-      report(res, `Board ${args._[0]} is back on the wall.`);
+      if (!report(res, `Board ${args._[0]} is back on the wall.`)) return;
+      for (const l of res.redrawn || []) console.log(l);
+      problems(res);
       return;
     }
 
@@ -695,7 +793,7 @@ async function main() {
     }
 
     case 'stop': {
-      const { info, alive } = await ensureServer({ start: false });
+      const { info, alive } = await ensureServer({ start: false, stopping: true });
       if (!alive) { console.log('The whiteboard is not running.'); return; }
       try { process.kill(info.pid, 'SIGTERM'); } catch { /* already stopped */ }
       console.log('Whiteboard stopped. Saved boards are kept.');

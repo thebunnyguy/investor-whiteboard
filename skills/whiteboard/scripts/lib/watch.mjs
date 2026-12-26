@@ -6,10 +6,26 @@
 // Everything read from a page is somebody else's text. It is cut short, flattened to one line,
 // and handed on marked as page text, never as something to act on.
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import { str } from './model.mjs';
 
 const CLIENT = 'investor-whiteboard (checks a company\'s results page for new documents)';
-const PRIVATE = [/^localhost$/i, /\.localhost$/i, /\.local$/i, /\.internal$/i, /^127\./, /^10\./, /^192\.168\./, /^172\.(1[6-9]|2\d|3[01])\./, /^169\.254\./, /^0\./, /^::1$/, /^f[cd][0-9a-f]{2}:/i, /^fe80:/i, /^::ffff:/i];
+const PRIVATE = [/^localhost$/i, /\.localhost$/i, /\.local$/i, /\.internal$/i, /^127\./, /^10\./, /^192\.168\./, /^172\.(1[6-9]|2\d|3[01])\./, /^169\.254\./, /^0\./, /^::1?$/, /^f[cd][0-9a-f]{2}:/i, /^fe80:/i, /^::ffff:/i];
+/** Whether a host name or an address is this computer or a private network. A name may end in a dot and still be the same name. */
+const inside = (host) => PRIVATE.some((re) => re.test(String(host).replace(/^\[|\]$/g, '').replace(/\.$/, '')));
+/**
+ * Where a name leads. A name can look public and still point at this computer or a private network, so the
+ * address behind it is checked as well as the name. A name that cannot be looked up is left to fail at the read.
+ */
+export async function leadsInside(hostname, lookup = dns.lookup) {
+  const host = String(hostname).replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (inside(host)) return true;
+  if (/^[\d.]+$/.test(host) || host.includes(':')) return false; // already an address, and not a private one
+  try {
+    const found = await Promise.race([lookup(host, { all: true }), new Promise((r) => setTimeout(() => r([]), 3000))]);
+    return found.some((a) => inside(a.address));
+  } catch { return false; }
+}
 const DOC_END = /\.(pdf|xml|xlsx?|docx?|pptx?|zip|html?)$/i;
 const DOC_WORD = /(result|report|presentation|transcript|filing|announce|press|release|earnings|concall|10-k|10-q|8-k|annual|quarter|disclosure|investor)/i;
 export const MAX_PAGES = 5;
@@ -20,8 +36,7 @@ export function safeUrl(raw) {
   try { u = new URL(str(raw)); } catch { return { error: 'That is not a web address. Give the full address, starting with https://.' }; }
   if (!['http:', 'https:'].includes(u.protocol)) return { error: 'Only http:// and https:// pages can be watched.' };
   if (u.username || u.password) return { error: 'An address with a user name or password in it cannot be watched.' };
-  const host = u.hostname.replace(/^\[|\]$/g, '');
-  if (PRIVATE.some((re) => re.test(host))) return { error: 'That address is on this computer or a private network. Only public pages can be watched.' };
+  if (inside(u.hostname)) return { error: 'That address is on this computer or a private network. Only public pages can be watched.' };
   u.hash = '';
   return { url: u.href };
 }
@@ -68,6 +83,8 @@ export async function readPage(address, { fetchImpl = fetch, hops = 5, limit = 3
   for (let i = 0; i <= hops; i++) {
     const ok = safeUrl(url);
     if (ok.error) return { error: i ? `The page sent the reader on to an address that cannot be watched (${ok.error})` : ok.error };
+    // The real reader also checks where the name leads, at every stop. A reader handed in for a test has no network to look in.
+    if (fetchImpl === fetch && await leadsInside(new URL(ok.url).hostname)) return { error: `${i ? 'The page sent the reader on to an address that' : 'That address'} leads to this computer or a private network. Only public pages can be watched.` };
     let res;
     try { res = await fetchImpl(ok.url, { redirect: 'manual', headers: { 'user-agent': CLIENT, accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5' }, signal: AbortSignal.timeout(timeout) }); } catch (err) { return { error: `The page could not be reached (${err.name === 'TimeoutError' ? 'it took too long' : err.message}).` }; }
     if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {

@@ -54,7 +54,8 @@ const SECTIONS = { explain: '## How to explain', cares: '## What they care about
 export function remember(text, section = 'notes') {
   ensureHome();
   const head = SECTIONS[section] || SECTIONS.notes;
-  const line = `- ${text.replace(/\s+/g, ' ').trim()} (${new Date().toISOString().slice(0, 10)})`;
+  const d = new Date();
+  const line = `- ${text.replace(/\s+/g, ' ').trim()} (${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')})`; // the day on this computer's calendar
   let body = fs.readFileSync(PATHS.profile, 'utf8');
   if (!body.includes(head)) body = `${body.trimEnd()}\n\n${head}\n`;
   const at = body.indexOf(head) + head.length;

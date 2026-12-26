@@ -1,6 +1,6 @@
 ---
 name: whiteboard
-description: "Explain a company to an investor by drawing it live on a whiteboard in their browser: six flowchart maps (business, money flow, supply chain, technology, competition, thesis), each with a step-by-step walk-through in plain words. The investor can then ask questions on the board itself; answers are pinned to the board and the maps are corrected in place. Use whenever the user names a company and wants it explained, mapped or understood ('explain X', 'how does X make money', 'show me X's supply chain', 'who competes with X', 'what is the case for X'), asks to open, start or listen to the investor whiteboard, asks a follow-up about a company already on the board ('go deeper on the suppliers', 'make it simpler', 'compare it with Y', 'undo that'), wants a board brought up to date with new results ('anything new on X?', 'update X'), states their own view of a company ('I think margins will fall'), asks what the share price already expects ('what is priced in?', 'how fast must it grow to earn this price?', 'what if margins fall?'), whether profit is turning into cash, when its debt falls due, or wants to be told when something crosses a line ('tell me if margins drop below 35'). Works the same in Claude Code and Codex, and keeps one shared memory of how this investor likes things explained."
+description: "Explain a company to an investor by drawing it live on a whiteboard in their browser: six flowchart maps (business, money flow, supply chain, technology, competition, thesis), each with a step-by-step walk-through in plain words. The investor can then ask questions on the board itself; answers are pinned to the board and the maps are corrected in place. Use whenever the user names a company and wants it explained, mapped or understood ('explain X', 'how does X make money', 'show me X's supply chain', 'who competes with X', 'what is the case for X'), asks to open, start or listen to the investor whiteboard, asks a follow-up about a company already on the board ('go deeper on the suppliers', 'make it simpler', 'compare it with Y', 'undo that'), wants a board brought up to date with new results ('anything new on X?', 'update X'), states their own view of a company ('I think margins will fall'), asks what the share price already expects ('what is priced in?', 'what if margins fall?'), what a share could be worth or how much room for error there is, whether management keeps its promises, how interest rates, currency, tariffs or rules touch it, whether profit is turning into cash, when its debt falls due, or wants to be told when something crosses a line ('tell me if margins drop below 35'). Works the same in Claude Code and Codex, and keeps one shared memory of how this investor likes things explained."
 argument-hint: "[company name, or a question about the company on the board]"
 allowed-tools:
   - Bash(node "${CLAUDE_SKILL_DIR}/scripts/wb.mjs" *)
@@ -15,7 +15,7 @@ You explain a company by drawing it. The investor watches a web page, the whiteb
 
 - **You write:** each map as a small JSON file (boxes, links, a walk-through).
 - **The tool does:** checking, layout, the live drawing, saving, and the investor's memory.
-- **The tool also does every sum.** You give it numbers, each with its unit, period and source. It works out what follows: whether a line has been crossed, how profit became cash, what today's price needs. You never do that arithmetic yourself.
+- **The tool also does every sum and every judgement that is only a sum.** You give it numbers, each with its unit, period and source. It works out what follows: whether a line has been crossed, how profit became cash, what today's price needs, what a share comes to in three cases, whether a promise was kept. You never do that arithmetic yourself.
 
 Whiteboard: !`node "${CLAUDE_SKILL_DIR}/scripts/wb.mjs" open || true`
 
@@ -48,7 +48,10 @@ Every command is `node "${CLAUDE_SKILL_DIR}/scripts/wb.mjs" <command>`. Keep the
 | `wb line add <series> --below\|--above <level> [--for <n>] [--box <id>] --means "<...>"` | Watch a line. The tool tests it on every change: clear, close, crossed, or not enough data |
 | `wb cash` | The tool draws "Profit to cash" from the numbers table |
 | `wb price -`, `wb whatif "<...>" margin=15 --label "<...>"` | Set the assumptions and draw "What the price needs"; try other assumptions beside it |
+| `wb value -`, `wb value` | Give three cases (careful, middle, hopeful), each with a reason. The tool works out what a share comes to in each and draws "What it could be worth" |
 | `wb debt -` | Give what must be repaid and when; the tool draws the Debt map |
+| `wb promises -`, `wb promises` | Record what management said it would do, by when, and what came of it. The tool judges each one and draws "Promises kept" |
+| `wb forces -`, `wb forces` | Record what happens outside the company and which boxes and links it touches. The tool draws "Outside forces" and labels those boxes |
 | `wb watch add <address>`, `wb watch`, `wb watch done` | Watch a page for new documents while the board is open |
 | `wb wait`, then `wb answer -` | Hear the investor's next question from the board (or a new document turning up), and pin the answer to it |
 | `wb view add "<their words>" --label "<short name>"` | Keep a view the investor stated as its own box. Research never rewrites it |
@@ -82,7 +85,7 @@ The base answer to "explain this company" is always the same six maps.
 
    Once you have reported shares of sales, send the Business map again with them added as each product's `value`. A map sent again with the same `id` replaces the first one.
 
-   **Then the sums.** See "The whiteboard's own sums" below: fill the numbers table, put a line on each thing to watch, and let the tool draw Profit to cash and What the price needs. These come after the six maps, so the investor is never kept waiting for them.
+   **Then the sums.** See "The whiteboard's own sums" below: fill the numbers table, put a line on each thing to watch, and let the tool draw Profit to cash and What the price needs. **Then the two records**: what is outside its control, and what management promised (see "Two records the board keeps"). All of these come after the six maps, so the investor is never kept waiting for them.
 
 4. **Offer what to ask next and finish.** `wb follow` with two or three questions this investor would plausibly ask next, then `wb done --note "<what stood out, in one line>"`. `done` refuses until all six maps are drawn, and tells you what is missing. If it lists figures that disagree or money that doesn't add up, fix them now.
 
@@ -116,8 +119,9 @@ The investor is not a finance professional. Everything on the board must make se
 - **One set of accounts.** Use the figures for the whole group throughout a board, and say which year. If you must mix (group sales, company-only profit), say so in the box's `detail`.
 - **Say how old the facts are.** Put the year in the label or value when it matters ("2025-26"), and give each source its date.
 - **Don't fill gaps with guesses.** If you could not find something, use a `question` box that says so ("Share from each supplier: not disclosed").
-- **No advice.** Never tell the investor to buy, sell or hold, never give a price target, never say what a share is worth or "should" trade at, never say how much to own. The Thesis map shows what would have to be true for the company to do well, the evidence on both sides, what could break it and what to watch. What you know about the investor shapes how you explain, never what you conclude.
-- **Price runs one way only.** The price map starts from today's price and works back to what the business must do to earn it, under assumptions shown beside the answer. Say "at this price, sales need to grow 14% a year for ten years, if it keeps 16 of every 100". Never "cheap", "expensive", "undervalued", "overvalued", "upside", "fair value" or "margin of safety". The same price can be earned by many mixes of growth, profit and time: you are showing one, not the truth.
+- **No advice.** Never tell the investor to buy, sell or hold, never give a price target or a forecast, never say what a share "should" trade at, never say how much to own. The Thesis map shows what would have to be true for the company to do well, the evidence on both sides, what could break it and what to watch. What you know about the investor shapes how you explain, never what you conclude.
+- **What the price needs comes first.** The price map starts from today's price and works back to what the business must do to earn it, under assumptions shown beside the answer. Say "at this price, sales need to grow 14% a year for ten years, if it keeps 16 of every 100". The same price can be earned by many mixes of growth, profit and time: you are showing one, not the truth.
+- **A value is always a range, and always the tool's.** What a share could be worth is said only as the three cases on "What it could be worth", each with what it assumes in the same breath: "if sales grow 5% a year and it keeps 13 of every 100, about Rs 240 a share; at 9% and 16, about Rs 380; at 13% and 17, about Rs 520". Never one number alone, never one from your own head, an analyst or a website. Never "cheap", "expensive", "undervalued", "overvalued", "upside" or "fair value". Say how far the price sits above or below a case, and stop there.
 - **A crossed line is a fact, not an instruction.** When a line is crossed, say that it has been crossed and what it was testing. What to do about it is the investor's decision, and you do not suggest one.
 
 ## The whiteboard's own sums
@@ -131,7 +135,16 @@ Some answers are arithmetic, and arithmetic done in your head is how boards go w
 - Put figures in **as you find them**, while you research the Money flow and Thesis maps. Give three to five years of `sales` and `profit` where the source has them (Screener does), so growth can be worked out.
 - One money unit for the whole table ("Rs crore", "$ million"). The tool refuses a mix.
 - **Open the source for every number**, the share count and the price included. Never back a number out of another one (a share count out of a price and a ratio, say).
-- A reading you worked out yourself is `"basis": "estimate"` with a `note` saying how. It is shown as an estimate everywhere it is used.
+- A reading you worked out yourself is `"basis": "estimate"` with a `note` saying how. Whatever is worked out from it is marked as an estimate too, and it never settles a promise.
+- A period that has not ended is refused: a forecast is not a reading.
+- **Each named series means exactly one thing** (`wb numbers --ids` says what). The ones that go wrong most:
+  - `sales` is what customers paid for goods and services. It is not "total income", which also counts interest the company earned.
+  - `op-profit` is profit from running the business after wear and tear, before interest and tax. Leave out interest and gains on its own cash: the cash is counted separately, so its income here would be counted twice.
+  - `cash` is cash, deposits and investments it could sell quickly. `debt` is everything it has borrowed; count lease debts too where the balance sheet shows them, and say so in the `note`.
+  - Money that went out (`capex`, `dividends`, `buybacks`, `acquisitions`, `debt-repaid`, `interest-paid`) goes in as a plain amount. A cash-flow statement prints it with a minus sign: leave the sign off. The tool refuses a negative.
+  - `interest-paid` is for accounts that show interest paid apart from cash from running the business, as Indian accounts do. Without it the Profit to cash map cannot say where that money went.
+- **When the last full year ended more than six months ago, add the latest twelve months** of `sales`, `op-profit` and `profit` (and `book` at that date, for a lender) as one more reading of each, under the month they end in (`"period": "2026-09"`), with a `note` saying so. The sums then start from there and not from an old year. The tool knows such a reading by its month. It is not a financial year, so a line that counts years in a row, a promise for a year end and the growth record all still go by the financial years.
+- A reading put in by mistake is taken out with `"drop": [{ "id": "dividends", "period": "2025-03", "why": "<what was wrong>" }]` in `wb numbers -` (leave `period` out to take the whole series). A figure the company restated is not dropped: put it in again with its new value, and what it said before is kept.
 - Maps the tool draws are redrawn by themselves whenever the numbers change. You never write, edit or undo them.
 
 ### Lines to watch
@@ -149,25 +162,59 @@ When a line moves, the tool tells you ("went from close to crossed"). Tell the i
 
 ### Profit to cash
 
-`wb cash` draws a map from `profit`, `cash-ops`, `capex` and whatever else is in the table for that year (`dividends`, `buybacks`, `acquisitions`, `debt-repaid`, `debt-raised`, `shares-issued`, and `cash` at both ends of the year). It shows how much of the profit arrived as cash, what had to be spent first, what was left and where it went. Anything missing is left off and named, never guessed. Draw it for every company; it takes five numbers. Put spending on building its own products that is booked as an asset inside `capex`, and say so in that reading's `note`.
+`wb cash` draws a map from `profit`, `cash-ops`, `capex` and whatever else is in the table for that year (`dividends`, `buybacks`, `acquisitions`, `debt-repaid`, `debt-raised`, `shares-issued`, and `cash` at both ends of the year). (with `interest-paid` where the accounts show it apart). It shows how much of the profit arrived as cash, what had to be spent first, what was left and where it went. Anything missing is left off and named, never guessed. What is left at the end is only called savings when the cash on hand moved by the same amount. Otherwise the map says what is left, what the cash on hand actually did, and that the difference went on something it does not show: find the missing payout and put it in. Draw it for every company; it takes five numbers. Put spending on building its own products that is booked as an asset inside `capex`, and say so in that reading's `note`.
 
 ### What the price needs
 
 When the investor asks what is priced in, or whether a good business is also a good share at this price, and by default once the six maps are done:
 
-1. Make sure the table has `sales` (several years), `op-profit`, `cash`, `debt`, and either `market-value` or both `price` and `shares`, each opened at its source. For a bank, insurer or other lender use `profit` and `book` instead, with `"method": "lender"`.
-2. `wb price -` with the assumptions (see "Assumptions for the price map" in [references/format.md](references/format.md)). **Every assumption needs a `why`**: where the number comes from, in one plain sentence. Nothing is assumed for you. Take them from the company's own record where you can (what it keeps today, what it has had to invest per 100 of new sales) and say when one is a common yardstick and not a fact.
+1. Make sure the table has `sales` (several years), `op-profit`, `cash`, `debt`, and either `market-value` or both `price` and `shares`, each opened at its source. For a bank, insurer or other lender use `profit` and `book` instead, with `"method": "lender"`. `book` is needed, dated at the end of the same period as the profit: what a lender earns on its funds decides its profit in every case. When the `earns` you assume is not what it earns today, the sums start from the profit its funds would make at that rate. The tool says what that profit is: pass it on with the growth it needs.
+2. `wb price -` with the assumptions (see "Assumptions for the price map" in [references/format.md](references/format.md)). **Every assumption needs a `why`**: where the number comes from, in one plain sentence. Nothing is assumed for you. Take them from the company's own record where you can (what it keeps today, what it has had to invest per 100 of new sales) and say when one is a common yardstick and not a fact. `invest` is only what it puts in **on top of replacing what wears out**: spending on equipment and product-building less the year's wear-and-tear charge, plus the rise in stock and in money owed by customers, divided by the rise in yearly sales. Wear and tear is already taken off in `margin`, so counting all the spending would take it off twice.
 3. The tool draws the map and prints what the price needs. Pass it on as "under these assumptions, the price needs...". Name the assumption the answer leans on most; the tool tells you which.
 4. If the investor states an assumption themselves ("I want 15% a year"), record it as theirs: `{ "value": 15, "theirs": "<their words>" }`. Only they change it after that.
-5. "What if margins stop improving?" is `wb whatif "<what is tried>" margin=14 --label "If margins stop improving"` (add `--theirs "<their words>"` when they asked). It sits beside the baseline, which never moves.
+5. "What if margins stop improving?" is `wb whatif "<what is tried>" margin=14 --label "If margins stop improving"` (add `--theirs "<their words>"` when they asked). It sits beside the baseline, which never moves. "What if it grows 15% a year?" (`growth=15`) asks a different question, and is answered with the profit it would then have to keep.
 
-If the tool says no growth in range earns the price, or that none is needed, say exactly that and look hard at the assumptions before reading anything into it.
+The answer is not always one rate. The tool may say the price needs no growth, that no rate of growth earns it, or that it is earned only up to a rate. The last two happen when growing costs more than it brings back: heavy investment, or a lender that earns too little on its funds for growing to add anything. The tool gives the reason. Pass on exactly what it says, with the reason, and look hard at the assumptions before reading anything into it.
+
+### What a share could be worth
+
+When the investor asks what a share is worth, how much room for error the price leaves (they may call it a "margin of safety"), or what happens if things go badly. Do not draw it unasked: offer it as a follow-up question.
+
+1. The price map's assumptions come first (`wb price -`). What an owner needs to earn is about the owner, so it is the same in every case.
+2. `wb value -` with all three cases (see "Three cases" in [references/format.md](references/format.md)). Each gives its `growth`, changes only what else would differ, and says `why`: what would have to happen for it to go that way. Build them from this company, not from habit: the careful case out of the risks on the Thesis map, the middle one at or below the growth it has actually managed, the hopeful one out of what it is trying to do.
+3. The tool warns when a case is kinder than the record, or when the three are too close together to be honest. Change the case, or say in its `why` what will be different this time. A case in which sales shrink gets nothing back from what was put in earlier. For a lender, a case that changes `earns` changes its profit in step, and the box says what profit it starts from. If the tool says growing faster makes it worth less under these assumptions, the cases cannot differ in growth alone: change what it keeps or must put in.
+4. Pass on all three, where today's price falls among them, how much of the middle case lies after the years anyone can see, and the assumption it leans on most. Say too what one point more or less on what an owner needs does to the middle case: that number is the same in all three, so the range leaves it out, and the tool prints it. The width of the range is part of the answer: say what makes it wide.
+5. A case the investor describes is theirs (`"theirs": "<their words>"`). So is how much room for error is enough: `"room": { "value": 25, "theirs": "<their words>" }`. Never suggest a figure for it. The map then says in which cases today's price leaves that much. That is a fact about the price, not a signal.
 
 ### Debt
 
-Only when loans matter (more than its cash, or more than a year or two of the cash it produces): `wb debt -` with what must be repaid and by when, from the notes to the accounts. The tool sets each repayment against cash on hand, then the cash the business produces, then unused bank lines, and names what is left. If the company has more cash than loans, say so on the Money flow map and draw no Debt map.
+Only when loans matter (more than its cash, or more than a year or two of the cash it produces): `wb debt -` with what must be repaid and by when, from the notes to the accounts. The tool sets each repayment against cash on hand, then the cash the business produces, then unused bank lines, and names what is left. `cash` must be in the numbers table at the balance sheet date. What it owes with no single date to repay by, such as lease debts, goes in as `"other"`, so the map and the numbers table agree on what it owes. When two loans fall due in the same month, give each a `what`: that is how the map tells them apart. If the company has more cash than loans, say so on the Money flow map and draw no Debt map.
 
-### Watching for new documents
+## Two records the board keeps
+
+### What is outside its control
+
+Once the six maps are up, for every company: the two to five things outside it that really move its numbers. Interest rates, the currency, import and export taxes, regulation, subsidies, or something else it cannot decide, such as the weather.
+
+1. Look up how each one stands **now**, at the source: the central bank, the government notice, the regulator's order, the company's own words on what it does to them ([references/sources.md](references/sources.md)).
+2. `wb forces -` (see "Outside forces" in [references/format.md](references/format.md)). Each says what is happening `now` and since when, and what it `touches`: the exact box or link where it lands, whether it `helps`, `hurts` or could go `either` way, and `how`, in one plain sentence. If that box is not on a map yet, add it with `wb edit` first. Keep to the two or three places where each one matters most: 18 pushes in all are as many as are kept, and the map says when it has no room to draw every place.
+3. The tool draws the map and puts a small label ("Tariffs: hurts") on every box and link touched. If a force has a level, such as the central bank's rate, put it in the numbers table and name it as `measure`.
+4. Say what is, never what will be. You do not forecast rates, currencies or governments. "If it rises further, its loans cost more" is fine; "it will rise" is not.
+5. When one changes, `update` it; when it stops mattering, `remove` it and say why. The checks say when what it rests on is over six months old, or when a box it pointed at is gone. One you could not confirm is marked "not confirmed" wherever it shows, and the map's count says so: give it a `source` when you find one. Changing where it lands does not make old news new: it is only fresh again when its words or its document change.
+
+### What management promised
+
+Once the six maps are up, when you can open the company's earlier calls or reports.
+
+1. Read the results calls and annual reports of the last two to four years for things management said it would do **by a date**: a plant running, so many shops, a level of sales or debt. Take three to eight that mattered. Look for the ones it kept as hard as for the ones it did not.
+2. `wb promises -` (see "Promises" in [references/format.md](references/format.md)), each with the day it was said, the month it was for, their own words and the document. "In two to three years" means the end of the third. A hope with no date is not a promise and is left out.
+3. A promise about a number gets a `test` on a series in the numbers table, and the number settles it. Say whether the level had to stand **at** that date (a year's sales: the default) or only be reached **by** it (`"when": "by"`, as in "cross Rs 900 crore a quarter within two quarters"). Only a reported figure settles it, never an estimate, and nothing you record can overrule the table or stand in for it: a result in words is refused for a promise about a number, so put the reading in. If the reading for the promised date is missing, the tool says so and does not guess whether a later one was in time. For the rest, give what happened and the document that says so.
+4. The tool judges each one, always by the date first given: kept on time, kept late, pushed back, not kept, dropped, not due yet, just fallen due (for two months after the date), or date passed with no word found. Those are its words, not yours to soften or sharpen. If they put something off without naming a new date, record it as `putoff`; it then shows as pushed back, and when it is finally done, record `done` and it becomes kept late. A promise that was pushed back stays pushed back when its new date passes too, and the board asks what happened. One recorded as `missed` that is given a new date later goes in under `moved`: it then stands as pushed back, and what had come of it by the first date is kept.
+5. "No word found" means go and look in the newest documents. If there is nothing there either, leave it: that silence is worth knowing.
+6. Take a promise off (`remove`) only when it was recorded by mistake. The board says that one was taken off, and why.
+7. Say the record as a count, and say when it is too small to judge by. Only promises whose outcome is known are counted as kept or not; one with no word found is said apart. Never call management honest, dishonest or trustworthy, and never say what it will do next. If the company gave a reason for being late, give it.
+
+## Watching for new documents
 
 Before you finish, `wb watch add <address> --what "<what it lists>"` for the page where new results appear: the Screener company page for an Indian company, the company's own results page, or its filing list at the regulator. The first look records what is there; anything that appears later is news.
 
@@ -206,7 +253,7 @@ No list of every box, no recap of the map, no "let me know if". If the memory sa
 - **"Make it simpler":** edit that map down to fewer boxes and shorter words, and save the preference with `wb remember ... --explain`.
 - **"Compare with Y":** add one map (`id` such as `versus-y`) with the two companies side by side on the points that matter. Do not start a new board unless they ask for Y by itself.
 - **Their own opinion about the company:** see "The investor's own views".
-- **Another company:** `wb new` starts a fresh board. The old one is saved and `wb load <id>` brings it back.
+- **Another company:** `wb new` starts a fresh board. The old one is saved and `wb load <id>` brings it back. Opening a saved board works every map the tool draws out again, as this copy of the tool would draw it today, and says which changed and which it could not draw. Pass that on.
 
 ## Questions asked on the board
 
@@ -242,9 +289,11 @@ When the investor comes back to a company ("anything new on X?", "update X"), or
    - `edits`: boxes and links to add, change or remove, and the walk-through sentences that quote a changed figure. If new facts turn evidence into a risk, change its `kind` and its link.
    - `views`: for **each** of the investor's own views, what this document means for it. The tool refuses the reconciliation until every view is addressed.
    - `numbers`: new readings for the numbers table from this document (the new quarter's sales, profit, the series behind each line being watched). The tool then tests every line again and works its own maps out afresh. A reconciliation without the new readings leaves the lines untested.
+   - `promises`: what the document says about each promise still open (`wb facts` lists them): done, missed, dropped or pushed back, and any new one it makes.
+   - `forces`: what has changed outside the company, or no longer matters.
    - `headline`: one sentence on what is materially different for someone who owns the company. If nothing is, say that.
 5. It is applied as one step, or not at all. Each map it touches keeps its earlier version. The board shows a "What is different" card.
-6. Tell the investor, briefly, in this order: the headline; the one or two things that moved and why they matter; any line being watched that moved, theirs first; anything that now goes against (or for) a view of their own, said plainly; what you did not re-check. If the price map changed, say what the price now needs and whether that is because the business changed or because the price did. The tool prints exactly these lines; use them, in the investor's style. Do not list unchanged figures.
+6. Tell the investor, briefly, in this order: the headline; the one or two things that moved and why they matter; any line being watched that moved, theirs first; any promise kept, missed or pushed back; anything that now goes against (or for) a view of their own, said plainly; what you did not re-check. If the price map changed, say what the price now needs and whether that is because the business changed or because the price did. The tool prints exactly these lines; use them, in the investor's style. Do not list unchanged figures.
 
 Be honest about scope. A figure you did not look at again stays dated as it was; the tool reports how many were "not looked at this time". Never imply the whole board is fresh because one document was read.
 
@@ -276,4 +325,5 @@ One memory is shared by Claude Code and Codex. It has a profile (how to explain,
 - **The investor says nothing is showing:** run `wb status` to confirm the board is up, then give them the address it prints, whatever it says about pages: a page that is open but hidden still counts as showing. If your app has its own browser panel, bring that panel into view on the address.
 - **A watched page cannot be read:** `wb watch` says why. A page that builds itself in the browser shows no links: pick a plainer one. A site that answers 403 has refused: pick another page, never a way round.
 - **The price map says "no answer in range":** that is a result, not a fault. Check the assumptions (is "return" far above what the business earns? is "invest" too heavy?) and say what you found.
+- **A case comes to "nothing left":** in that case the loans come to more than the business does. That is a result: say it plainly, after checking the debt figure and the case.
 - **A map keeps being refused:** read every line of the message; each one names the box or link and what to change. Do not strip the map down to get it through. A thinner map is a worse answer.

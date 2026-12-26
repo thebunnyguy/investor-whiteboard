@@ -28,12 +28,12 @@ const S = {
   moved: new Map(), // boxes the reader dragged, per map
   cam: { x: 0, y: 0, z: 1 },
   sel: null, hover: null, walk: null, build: null,
-  page: '', checks: null, history: [], listening: false, sourceTypes: {}, standings: {},
+  page: '', checks: null, history: [], listening: false, sourceTypes: {}, standings: {}, promiseStates: {},
   sums: null, // the numbers table and the assumptions, put into words by the server
   seen: {} // per map, the time of the last change the reader has already looked at
 };
 /** What is on the board right now. */
-const V = { map: null, pos: {}, bounds: null, boxes: new Map(), links: new Map(), notes: new Map() };
+const V = { map: null, pos: {}, bounds: null, boxes: new Map(), links: new Map(), notes: new Map(), marks: '' };
 
 const currentMap = () => (S.board ? S.board.maps.find((m) => m.id === S.mapId) || null : null);
 const who = () => S.agentName || 'your assistant';
@@ -43,7 +43,7 @@ const who = () => S.agentName || 'your assistant';
 async function fetchState() {
   const d = await (await fetch('/api/state', { cache: 'no-store' })).json();
   S.kinds = d.kinds; S.edgeKinds = d.edgeKinds; S.basis = d.basis; S.baseMaps = d.baseMaps;
-  S.page = d.page; S.sourceTypes = d.sourceTypes; S.standings = d.standings;
+  S.page = d.page; S.sourceTypes = d.sourceTypes; S.standings = d.standings; S.promiseStates = d.promiseStates;
   return d;
 }
 
@@ -62,6 +62,13 @@ const LINE_WORDS = { clear: 'Line clear', close: 'Close to the line', crossed: '
 /** The line being watched on a box of the map on screen, with where it stands, or null. */
 const lineOf = (n) => (S.checks && S.checks.lines ? S.checks.lines.find((l) => l.map === S.mapId && l.node === n.id) || null : null);
 const isTool = (mapId) => !!(S.board && S.board.maps.find((m) => m.id === mapId)?.tool);
+const PUSH_WORDS = { helps: 'helps', hurts: 'hurts', either: 'either way' };
+/** What outside the company touches one box or link (`at` is its id) of the map on screen. */
+const outsideOn = (at) => (S.checks?.forces || []).flatMap((f) => f.touches.filter((t) => t.map === S.mapId && (t.node || t.edge) === at).map((t) => ({ f, t })));
+/** The lines and outside forces shown on a map. They are marks on its boxes and links, not part of it. */
+const marksOn = (mapId) => JSON.stringify([S.checks?.lines, S.checks?.forces].map((xs) => (xs || []).filter((x) => x.map === mapId || (x.touches || []).some((t) => t.map === mapId))));
+/** Draws the map on screen again if the marks on it are no longer the ones it was drawn with. */
+const remark = () => { if (V.map && marksOn(V.map.id) !== V.marks) redraw(); };
 
 /** The few things the page may ask the server to do. */
 async function post(op, body = {}) {
@@ -115,7 +122,10 @@ function onMap(d) {
   S.board.maps.sort((a, b) => d.order.indexOf(a.id) - d.order.indexOf(b.id));
   S.board.sources = d.sources;
   S.moved.delete(d.map.id);
-  if (d.replaced && d.summary && S.board.done) { offered = `${d.map.id}@${d.map.changed ? d.map.changed.at : ''}`; showChange(d.summary, d.map.id); }
+  // A map that only followed a change somewhere else is brought up to date quietly.
+  const quiet = d.action === 'follow';
+  if (quiet) markSeen(d.map.id);
+  if (d.replaced && d.summary && S.board.done && !quiet) { offered = `${d.map.id}@${d.map.changed ? d.map.changed.at : ''}`; showChange(d.summary, d.map.id); }
   // A map that is on screen and only changed is updated where it stands: nothing moves, and
   // only what is new gets drawn. A brand-new map takes the screen while the reader is following
   // along. Anything else just gets a dot on its tab, so the reader is never pulled away.
@@ -132,8 +142,9 @@ function onMap(d) {
     chrome();
     return draw(!document.hidden);
   }
-  S.fresh.add(d.map.id);
-  return chrome();
+  if (!quiet) S.fresh.add(d.map.id);
+  chrome();
+  return remark();
 }
 
 /** Redraws the map on screen without moving the view, then draws in only what changed. */
@@ -188,9 +199,9 @@ function listen() {
   });
   on('notes', (d) => { S.seq = d.seq; const m = S.board && S.board.maps.find((x) => x.id === d.map); if (m) { m.notes = d.notes; if (m.id === S.mapId) redraw(); } });
   on('views', (d) => { S.seq = d.seq; take(d); tools(); if (S.sel) pick(S.sel, true); });
-  on('report', (d) => { S.seq = d.seq; if (!S.board) return; take(d); S.board.reports = d.reports; S.board.sources = d.sources; tools(); S.sel = null; lit(); openPanel(reportPanel(d.report)); });
-  // New numbers, a line set or moved, an assumption changed. A box with a line on it shows where the line now stands.
-  on('sums', (d) => { S.seq = d.seq; if (!S.board) return; take(d); if (d.sources) S.board.sources = d.sources; tools(); if (V.map && S.checks && (S.checks.lines || []).some((l) => l.map === V.map.id)) redraw(); });
+  on('report', (d) => { S.seq = d.seq; if (!S.board) return; take(d); S.board.reports = d.reports; S.board.sources = d.sources; tools(); S.sel = null; remark(); lit(); openPanel(reportPanel(d.report)); });
+  // New numbers, a line set or moved, an assumption changed, something outside the company recorded. The marks on the map on screen follow.
+  on('sums', (d) => { S.seq = d.seq; if (!S.board) return; take(d); if (d.sources) S.board.sources = d.sources; tools(); remark(); });
   on('watch', (d) => { S.seq = d.seq; if (!S.board) return; S.board.watch = d.watch; tools(); if (d.fresh) toast(d.fresh === 1 ? 'A new document may be out. Open Checks to see it.' : `${d.fresh} new documents may be out. Open Checks to see them.`); });
   on('map', onMap);
   on('follow', (d) => { S.seq = d.seq; if (S.board) { S.board.followUps = d.followUps; followUps(); } });
@@ -235,14 +246,16 @@ let offered = '';
 /** Small counts on the buttons that have something to show. */
 function tools() {
   // What is wrong, what has been crossed, and what has turned up: the things worth opening Checks for.
-  const wrong = (S.checks ? S.checks.issues.filter((i) => ['conflict', 'sum', 'gap'].includes(i.level)).length + (S.checks.lines || []).filter((l) => l.state === 'crossed').length : 0) + (S.board && S.board.watch ? S.board.watch.news.length : 0);
+  const wrong = (S.checks ? S.checks.issues.filter((i) => ['conflict', 'sum', 'gap', 'force'].includes(i.level)).length + (S.checks.lines || []).filter((l) => l.state === 'crossed').length + (S.checks.promises || []).filter((p) => p.state === 'silent' || p.overdue > 0).length : 0) + (S.board && S.board.watch ? S.board.watch.news.length : 0);
   $('show-checks').replaceChildren('Checks', ...(wrong ? [el('span', 'count', String(wrong))] : []));
   $('show-numbers').hidden = !(S.sums && (S.sums.numbers.length || S.sums.assume.length));
   $('show-history').hidden = !S.history.length;
 }
 
+let tabShown = '';
 function tabs() {
   const nav = $('tabs');
+  const slid = nav.scrollLeft;
   nav.replaceChildren();
   const b = S.board;
   if (!b) return;
@@ -258,6 +271,12 @@ function tabs() {
     btn.addEventListener('click', () => openMap(t.id, true));
     nav.append(btn);
   });
+  // In a small window a long row of maps slides sideways. It stays where the reader left it, until another map is opened.
+  nav.classList.toggle('is-many', all.length > 7);
+  nav.scrollLeft = slid;
+  const on = nav.querySelector('.is-on');
+  if (on && tabShown !== S.mapId) nav.scrollLeft = on.offsetLeft - (nav.clientWidth - on.offsetWidth) / 2;
+  tabShown = S.mapId;
 }
 
 function openMap(id, byHand) {
@@ -420,13 +439,26 @@ function hideChange() { clearTimeout(changeTimer); $('change').hidden = true; }
 
 // ---- Drawing a map ----------------------------------------------------------
 
+// A push that rests on something not confirmed says so wherever it shows: a dashed edge and a question mark.
+const pushChip = (f, t) => { const unsure = f.basis === 'unverified'; const c = el('span', `push is-${t.effect}${unsure ? ' is-unsure' : ''}`, `${f.chip}: `); c.append(el('b', '', `${PUSH_WORDS[t.effect]}${unsure ? '?' : ''}`)); if (unsure) c.title = 'Not confirmed'; return c; };
+/** What pushes on a box or link from outside the company, a few words each: "Tariffs: hurts". */
+function pushChips(outside) {
+  const wrap = el('span', 'pushes');
+  // Two forces of one kind pushing the same way share a label, but never a confirmed one with one that is not: the question mark would then be wrong for one of them.
+  const once = [...new Map(outside.map((o) => [`${o.f.chip}|${o.t.effect}|${o.f.basis === 'unverified'}`, o])).values()];
+  wrap.append(...once.slice(0, 3).map(({ f, t }) => pushChip(f, t)));
+  if (once.length > 3) wrap.append(el('span', 'push', `and ${once.length - 3} more`));
+  return wrap;
+}
+
 function makeBox(n) {
   const kind = S.kinds[n.kind] || { name: '', ink: 'ink' };
   const b = el('div', `box ink-${kind.ink}`);
   b.dataset.id = n.id;
   b.tabIndex = 0;
   b.setAttribute('role', 'button');
-  b.setAttribute('aria-label', `${kind.name}: ${n.label}${n.value ? `, ${n.value}` : ''}. Open details`);
+  const outside = outsideOn(n.id);
+  b.setAttribute('aria-label', `${kind.name}: ${n.label}${n.value ? `, ${n.value}` : ''}. ${outside.length ? `From outside the company: ${outside.map(({ f, t }) => `${f.label}, ${PUSH_WORDS[t.effect]}`).join('; ')}. ` : ''}Open details`);
   b.append(el('span', 'box-kind', kind.name), el('span', 'box-label', n.label));
   if (n.sub) b.append(el('span', 'box-sub', n.sub));
   const unsure = n.basis === 'unverified';
@@ -441,6 +473,7 @@ function makeBox(n) {
   else if (n.basis === 'assumed') b.append(el('span', 'box-chip', 'assumed'));
   const line = lineOf(n);
   if (line) b.append(el('span', `box-line is-${line.state}`, LINE_WORDS[line.state]));
+  if (outside.length) b.append(pushChips(outside));
   const ch = freshChange(V.map);
   if (ch && ch.nodes[n.id]) b.append(el('span', 'box-badge', ch.nodes[n.id] === 'new' ? 'new' : 'changed'));
   return b;
@@ -455,9 +488,12 @@ function makeLink(e) {
   g.append(line, pulse, hit);
   $('link-layer').append(g);
   let tag = null;
-  if (e.label) {
-    tag = el('button', `tag${e.basis === 'unverified' ? ' is-unsure' : ''}`, e.label);
+  const outside = outsideOn(e.id);
+  if (e.label || outside.length) {
+    tag = el('button', 'tag');
     tag.dataset.edge = e.id;
+    if (e.label) tag.append(el('span', e.basis === 'unverified' ? 'is-unsure' : '', e.label));
+    if (outside.length) tag.append(pushChips(outside));
     $('tags').append(tag);
   }
   return { edge: e, g, line, pulse, hit, tag, timer: 0, pen: null, wide: false, at: null };
@@ -570,6 +606,7 @@ function draw(animate, keepView) {
   V.boxes.clear(); V.links.clear(); V.notes.clear();
   const m = currentMap();
   V.map = m;
+  V.marks = m ? marksOn(m.id) : '';
   V.bounds = null;
   world.classList.remove('has-focus');
   if (!m) return setCam({ x: 0, y: 0, z: 1 });
@@ -700,7 +737,7 @@ function setCam(cam, glide) {
 
 // The part of the window the map can use. The title sits top left, so the map goes either
 // beside it or under it, whichever lets it be drawn larger.
-function frame(b, glide, maxZoom = 1.1, readable = false) {
+function frame(b, glide, maxZoom = 1.1, readable = false, first = null) {
   const W = innerWidth;
   const H = innerHeight;
   const w = Math.max(b.x1 - b.x0, 1);
@@ -719,11 +756,14 @@ function frame(b, glide, maxZoom = 1.1, readable = false) {
   let y = a.t + (H - a.t - bottom - h * z) / 2 - b.y0 * z;
   // In a small window a whole map would be too small to read. It then opens at a readable size
   // on the start of the flow, and the view follows the drawing. "Fit" still shows all of it.
-  if (readable && z < TOO_SMALL) {
+  // On a phone a step of the walk-through never shrinks below it at all: the box it starts with is kept in view instead.
+  if (readable && z < (first && W <= 900 ? READABLE : TOO_SMALL)) {
     z = READABLE;
     x = a.l - b.x0 * z;
     y = Math.max(a.t + (H - a.t - bottom - h * z) / 2 - b.y0 * z, a.t - b.y0 * z);
     if (w * z <= W - a.l - right) x = a.l + (W - a.l - right - w * z) / 2 - b.x0 * z;
+    // When not everything fits, the one box that must not be left outside is the one being talked about first.
+    if (first) { x = Math.min(x, W - right - first.x1 * z); y = Math.min(y, H - bottom - first.y1 * z); }
   }
   setCam({ x, y, z }, glide);
 }
@@ -904,12 +944,126 @@ function sourceList(ids) {
   return ul;
 }
 
+/** Opens another map if it isn't the one on screen, then picks a box or link on it. */
+const go = (mapId, sel) => { if (S.mapId !== mapId) openMap(mapId, false); pick(sel); };
+
+/** A button that leads to another map, or to one box or link on it. */
+function goButton(text, mapId, sel) {
+  const b = el('button', 'btn p-ask', text);
+  b.addEventListener('click', () => (sel ? go(mapId, sel) : openMap(mapId, false)));
+  return b;
+}
+
+/** What pushes on a box or link from outside the company: how, and what is happening. */
+function outsideSection(outside) {
+  const s = section('From outside the company');
+  const rows = el('div', 'rows');
+  for (const { f, t } of outside) {
+    const row = el('div', 'row');
+    const more = el('button', 'plain', 'Read more about it');
+    more.addEventListener('click', () => go('forces', { node: f.id }));
+    row.append(pushChip(f, t), el('p', 'moved', f.label), el('p', '', t.how), el('small', '', `${f.now}${f.basis === 'unverified' ? ' This is not confirmed.' : ''}${f.old ? ` It ${f.oldWhy}, so it may have changed.` : ''}`), more);
+    rows.append(row);
+  }
+  s.append(rows);
+  return s;
+}
+
+/** An outside force in full: everything it touches, its level now, and what was said about it before. */
+function forceParts(id) {
+  const f = (S.checks?.forces || []).find((x) => x.id === id);
+  if (!f) return [];
+  const out = [];
+  if (f.level) out.push(el('p', 'p-sub', `${f.level.text}.`));
+  if (f.old) out.push(el('p', 'p-was', `What is said here ${f.oldWhy}. Things outside a company can change quickly, so check it again before leaning on it.`));
+  const s = section('What it touches');
+  const rows = el('div', 'rows');
+  for (const t of f.touches) {
+    const row = el('div', 'row');
+    row.append(el('small', '', `${t.mapTitle} map`), el('p', 'moved', `${t.label}: ${PUSH_WORDS[t.effect]}`), el('p', '', t.how));
+    if (t.gone) row.append(el('small', '', 'This is no longer on that map.'));
+    else { const b = el('button', 'plain', 'Show it on the map'); b.addEventListener('click', () => go(t.map, t.node ? { node: t.node } : { edge: t.edge })); row.append(b); }
+    rows.append(row);
+  }
+  s.append(rows);
+  out.push(s);
+  if (f.before.length) {
+    const was = section('What was said about it before');
+    const list = el('div', 'rows');
+    for (const b of [...f.before].reverse()) { const row = el('div', 'row'); row.append(el('p', '', b.text), el('small', '', `Until ${b.until}`)); list.append(row); }
+    was.append(list);
+    out.push(was);
+  }
+  return out;
+}
+
+const promiseChip = (state) => { const p = S.promiseStates[state] || { name: state, kind: '' }; return el('span', `state is-${p.kind}`, p.name); };
+
+/** A promise in full: their own words, how it stands, and every new date given since. */
+function promiseParts(id, shown) {
+  const p = (S.checks?.promises || []).find((x) => x.id === id);
+  if (!p) return [];
+  const out = [];
+  if (p.quote) { const s = section('In their words'); s.append(el('p', 'p-said', p.quote)); out.push(s); }
+  const test = p.test ? [el('p', 'p-sub', `${p.test}.`)] : [];
+  if (p.text === shown) out.push(...test);
+  else {
+    const s = section('How it stands');
+    const head = el('p', 'p-text');
+    head.append(promiseChip(p.state), p.text);
+    s.append(head, ...test);
+    out.push(s);
+  }
+  if (p.moves.length) {
+    const s = section('New dates given since');
+    const rows = el('div', 'rows');
+    for (const m of p.moves) { const row = el('div', 'row'); row.append(el('p', '', m.text)); if (m.source.length) row.append(sourceList(m.source)); rows.append(row); }
+    s.append(rows);
+    out.push(s);
+  }
+  return out;
+}
+
+/** Every promise on record. The map has room for the most telling ones only. */
+function promiseList() {
+  const s = section('Every promise on record');
+  const rows = el('div', 'rows');
+  for (const p of S.checks?.promises || []) {
+    const row = el('div', 'row');
+    const head = el('p');
+    head.append(promiseChip(p.state), el('b', '', p.label));
+    row.append(head, el('p', '', p.text), el('small', '', `${p.when}.`));
+    rows.append(row);
+  }
+  s.append(rows);
+  return s;
+}
+
+/** What a box the whiteboard drew stands for, when there is more behind it than fits on the box. */
+function behind(n) {
+  const at = n.see || {};
+  if (at.promise) return promiseParts(at.promise, n.detail);
+  if (at.promises) return [promiseList()];
+  if (at.force) return forceParts(at.force);
+  const m = at.map && S.board.maps.find((x) => x.id === at.map);
+  if (!m) return [];
+  const sel = at.node ? { node: at.node } : at.edge ? { edge: at.edge } : null;
+  return [goButton(sel ? `Show it on the ${m.title} map` : `Open the map "${m.title}"`, m.id, sel)];
+}
+
 function askButton(text) {
   const b = el('button', 'btn p-ask', text);
   // In a small window the details cover the question box, so they step aside. What was picked stays picked.
   b.addEventListener('click', () => { if (innerWidth <= 900) closePanel(); askChrome(); $('ask-input').focus(); });
   return b;
 }
+
+/** What a link means. On two of the maps the whiteboard draws, the colours say something more exact. */
+const LINK_WORDS = {
+  promises: { supports: 'It was kept', threatens: 'It was not kept, or was dropped', flow: 'Where it stands, and what it adds to' },
+  forces: { supports: 'It helps', threatens: 'It hurts', depends: 'It could go either way', flow: 'What it adds to' }
+};
+const linkWords = (kind) => LINK_WORDS[V.map.tool]?.[kind] || S.edgeKinds[kind] || '';
 
 function linkedTo(n) {
   const m = V.map;
@@ -921,7 +1075,7 @@ function linkedTo(n) {
     const outward = e.from === n.id;
     const other = m.nodes.find((x) => x.id === (outward ? e.to : e.from));
     const b = el('button', 'p-link');
-    b.append(el('span', '', outward ? 'To ' : 'From '), el('b', '', other.label), el('span', '', e.label ? ` (${e.label})` : e.kind === 'supports' ? ' (supports it)' : e.kind === 'threatens' ? ' (goes against it)' : ''));
+    b.append(el('span', '', outward ? 'To ' : 'From '), el('b', '', other.label), el('span', '', e.label ? ` (${e.label})` : m.tool === 'promises' ? '' : e.kind === 'supports' ? ' (supports it)' : e.kind === 'threatens' ? ' (goes against it)' : ''));
     b.addEventListener('click', () => pick({ node: other.id }));
     wrap.append(b);
   }
@@ -949,25 +1103,35 @@ function viewPanel(n) {
   return out;
 }
 
+/** How a map the whiteboard draws came about, and what changes it. */
+const TOOL_NOTES = {
+  promises: 'The whiteboard judged and counted this itself, by the dates and results recorded. It changes when something new is recorded or a date passes, and nobody can edit it by hand.',
+  forces: 'The whiteboard drew this map itself, from what is recorded about the world outside the company. Each one is also marked on the boxes and links it touches.'
+};
+
 function nodePanel(n) {
   if (n.kind === 'yours') return viewPanel(n);
   const kind = S.kinds[n.kind] || { name: '', ink: 'ink' };
   const out = el('div', `ink-${kind.ink === 'solid' || kind.ink === 'mark' ? 'ink' : kind.ink}`);
+  if (kind.ink === 'violet') out.style.background = 'none';
+  const counted = !!TOOL_NOTES[V.map.tool];
   out.append(el('p', 'p-kind', kind.name), el('h2', '', n.label));
   if (n.sub) out.append(el('p', 'p-sub', n.sub));
   if (n.value) {
     const f = el('div', 'p-figure');
-    f.append(el('b', '', n.value), el('span', '', n.basis === 'estimate' ? 'An estimate, worked out by the assistant. Not a reported figure.' : n.basis === 'view' ? 'An opinion, not a reported figure.' : n.basis === 'unverified' ? 'Not confirmed. No document was found that settles it.' : n.basis === 'worked' ? 'Worked out by the whiteboard from the figures in Numbers. Not a reported figure, and not a forecast.' : n.basis === 'assumed' ? 'An assumption, not a fact. Open Numbers to see who set it and why.' : 'Reported. The source is below.'));
+    f.append(el('b', '', n.value), el('span', '', n.basis === 'estimate' ? 'An estimate, worked out by the assistant. Not a reported figure.' : n.basis === 'view' ? 'An opinion, not a reported figure.' : n.basis === 'unverified' ? 'Not confirmed. No document was found that settles it.' : n.basis === 'investor' ? 'Set by you. Only you change it.' : n.basis === 'worked' ? (counted ? 'Counted by the whiteboard from what is recorded.' : 'Worked out by the whiteboard from the figures in Numbers. Not a reported figure, and not a forecast.') : n.basis === 'assumed' ? 'An assumption, not a fact. Open Numbers to see who set it and why.' : 'Reported. The source is below.'));
     out.append(f);
     if (n.was && n.was.value) out.append(el('p', 'p-was', `Before the last change to this figure it read ${n.was.value}.`));
   } else if (n.basis === 'unverified') out.append(el('p', 'p-was', 'Not confirmed. This is widely said, but no document was found that settles it.'));
-  out.append(el('p', 'p-text', n.detail));
+  out.append(el('p', 'p-text', n.detail), ...behind(n));
   const line = lineOf(n);
   if (line) out.append(lineSection(line));
-  const near = linkedTo(n);
+  const outside = outsideOn(n.id);
+  if (outside.length) out.append(outsideSection(outside));
+  const near = n.see?.force ? null : linkedTo(n); // what a force touches is already listed in full above
   if (near) out.append(near);
   if (n.source.length) { const s = section('Where this comes from'); s.append(sourceList(n.source)); out.append(s); }
-  if (V.map.tool) out.append(el('p', 'p-note', 'The whiteboard worked this map out itself, from the figures in Numbers. It changes when those figures or the assumptions change, and nobody can edit it by hand.'));
+  if (V.map.tool) out.append(el('p', 'p-note', TOOL_NOTES[V.map.tool] || 'The whiteboard worked this map out itself, from the figures in Numbers. It changes when those figures or the assumptions change, and nobody can edit it by hand.'));
   const ask = section('Want more?');
   ask.append(askButton('Ask about this box'));
   out.append(ask);
@@ -1007,6 +1171,21 @@ function numbersPanel() {
     s.append(rows, el('p', 'p-note', 'Change any of these and the answer on the price map moves. None of them is a forecast.'));
     out.append(s);
   }
+  if ((v.cases || []).length) {
+    const s = section('Three ways it could go');
+    const rows = el('div', 'rows');
+    for (const c of v.cases) {
+      const row = el('div', 'row');
+      row.append(el('small', '', c.name), el('p', 'moved', c.set));
+      if (c.comes) row.append(el('p', '', `${c.comes}. ${c.room}.`));
+      if (c.by === 'investor') row.append(el('p', 'p-quote', c.said), el('small', '', 'Described by you. Only you change it.'));
+      else row.append(el('p', '', c.why), el('small', '', `Set by ${who()}.`));
+      rows.append(row);
+    }
+    if (v.room) { const row = el('div', 'row'); row.append(el('small', '', 'The room for error you asked for'), el('p', 'moved', v.room.value), el('p', 'p-quote', v.room.said), el('small', '', 'Set by you. Only you change it.')); rows.append(row); }
+    s.append(rows, el('p', 'p-note', 'Each case starts from the assumptions above and changes only what it lists. None of them is a forecast. The answer is the whole range, not the middle of it.'));
+    out.append(s);
+  }
   if (v.whatifs.length) {
     const s = section('What-ifs tried');
     const rows = el('div', 'rows');
@@ -1036,7 +1215,7 @@ function edgePanel(e) {
   const b = m.nodes.find((n) => n.id === e.to);
   const out = el('div');
   out.append(el('p', 'p-kind', 'Link'), el('h2', '', `${a.label} ${e.label || 'to'} ${b.label}`));
-  out.append(el('p', 'p-sub', S.edgeKinds[e.kind] || ''));
+  out.append(el('p', 'p-sub', linkWords(e.kind)));
   if (e.basis === 'unverified') out.append(el('p', 'p-was', 'Not confirmed. This link is widely said to exist, but no document was found that settles it.'));
   if (typeof e.weight === 'number') {
     const f = el('div', 'p-figure');
@@ -1044,6 +1223,8 @@ function edgePanel(e) {
     out.append(f);
   }
   if (e.detail) out.append(el('p', 'p-text', e.detail));
+  const outside = outsideOn(e.id);
+  if (outside.length) out.append(outsideSection(outside));
   const s = section('Between');
   const list = el('div', 'p-links');
   for (const n of [a, b]) { const btn = el('button', 'p-link'); btn.append(el('b', '', n.label)); btn.addEventListener('click', () => pick({ node: n.id })); list.append(btn); }
@@ -1124,13 +1305,13 @@ function checksPanel() {
       head.append(el('span', `state is-${l.state}`, LINE_WORDS[l.state]), `${l.name}: ${l.rule}`);
       row.append(el('small', '', l.by === 'investor' ? 'Your own line' : `A test ${who()} suggested`), head, el('p', '', l.text));
       if (l.by !== 'investor' && l.means && l.state !== 'clear') row.append(el('small', '', `Crossing it would mean: ${l.means}`));
-      if (l.map && l.node) row.addEventListener('click', () => { if (S.mapId !== l.map) openMap(l.map, false); pick({ node: l.node }); });
+      if (l.map && l.node) row.addEventListener('click', () => go(l.map, { node: l.node }));
       rows.append(row);
     }
     s.append(rows, el('p', 'p-note', 'The whiteboard tests each line itself whenever the numbers change. A crossed line is a fact about the business. It is not advice.'));
     out.append(s);
   }
-  const groups = [['conflict', 'Figures that disagree'], ['sum', 'Money that does not add up'], ['gap', 'Points with nothing for or against them'], ['view', 'Your own views'], ['old', 'Getting old']];
+  const groups = [['conflict', 'Figures that disagree'], ['sum', 'Money that does not add up'], ['gap', 'Points with nothing for or against them'], ['force', 'Outside forces that point at nothing'], ['promise', 'What management promised'], ['view', 'Your own views'], ['old', 'Getting old']];
   let any = false;
   for (const [level, title] of groups) {
     const some = c.issues.filter((i) => i.level === level);
@@ -1141,7 +1322,7 @@ function checksPanel() {
     for (const i of some) {
       const row = el('div', `row${i.map && i.node ? ' is-link' : ''}`);
       row.append(el('p', '', i.text));
-      if (i.map && i.node) row.addEventListener('click', () => { if (S.mapId !== i.map) openMap(i.map, false); pick({ node: i.node }); });
+      if (i.map && i.node) row.addEventListener('click', () => go(i.map, { node: i.node }));
       rows.append(row);
     }
     s.append(rows);
@@ -1169,7 +1350,7 @@ function reportPanel(r) {
       const p = el('p', 'moved');
       if (c.was && c.was !== c.now) p.append(el('s', '', c.was), ` ${c.now}`); else p.append(c.now || c.label);
       row.append(el('small', '', `${c.label}, ${c.mapTitle} map`), p, el('p', '', c.why));
-      row.addEventListener('click', () => { if (S.mapId !== c.map) openMap(c.map, false); pick({ node: c.node }); });
+      row.addEventListener('click', () => go(c.map, { node: c.node }));
       rows.append(row);
     }
     s.append(rows);
@@ -1185,10 +1366,41 @@ function reportPanel(r) {
       row.append(head);
       if (l.by === 'investor') row.append(el('p', 'p-quote', l.said));
       row.append(el('p', '', l.text), el('small', '', `Before this document: ${(LINE_WORDS[l.was] || '').toLowerCase()}.${l.by !== 'investor' && l.means && l.now === 'crossed' ? ` Crossing it would mean: ${l.means}` : ''}`));
-      if (l.map && l.node) row.addEventListener('click', () => { if (S.mapId !== l.map) openMap(l.map, false); pick({ node: l.node }); });
+      if (l.map && l.node) row.addEventListener('click', () => go(l.map, { node: l.node }));
       rows.append(row);
     }
     s.append(rows, el('p', 'p-note', 'The whiteboard tested these itself against the new figures. A crossed line is a fact about the business. What to do about it is yours to decide.'));
+    out.append(s);
+  }
+  if ((r.promises || []).length || (r.newPromises || []).length) {
+    const s = section('What management promised');
+    const rows = el('div', 'rows');
+    const link = (row, id) => { row.addEventListener('click', () => go('promises', { node: id })); rows.append(row); };
+    for (const p of r.promises || []) {
+      const row = el('div', 'row is-link');
+      const head = el('p');
+      head.append(promiseChip(p.now), el('b', '', p.label));
+      row.append(head, el('p', '', p.text), el('small', '', p.was === p.now ? 'It had been pushed back before this document too.' : `Before this document: ${(S.promiseStates[p.was]?.name || p.was).toLowerCase()}.`));
+      link(row, p.id);
+    }
+    for (const p of r.newPromises || []) {
+      const row = el('div', 'row is-link');
+      row.append(el('small', '', `A new promise, for ${p.by}`), el('p', 'moved', p.label), el('p', '', p.text));
+      link(row, p.id);
+    }
+    s.append(rows);
+    out.append(s);
+  }
+  if ((r.forces || []).length) {
+    const s = section('Outside its control');
+    const rows = el('div', 'rows');
+    for (const f of r.forces) {
+      const row = el('div', `row${f.what === 'gone' ? '' : ' is-link'}`);
+      row.append(el('small', '', { new: 'New', changed: 'Has changed', gone: 'No longer matters' }[f.what]), el('p', 'moved', f.label), el('p', '', f.text));
+      if (f.what !== 'gone') row.addEventListener('click', () => go('forces', { node: f.id }));
+      rows.append(row);
+    }
+    s.append(rows);
     out.append(s);
   }
   if (r.views.length) {
@@ -1227,10 +1439,11 @@ function keyPanel() {
   const ul = el('ul', 'key');
   for (const k of [...new Set(m.nodes.map((n) => n.kind))]) {
     const li = el('li');
-    li.append(el('span', `swatch ink-${S.kinds[k].ink}`), el('span', '', S.kinds[k].name));
+    li.append(el('span', `swatch ink-${S.kinds[k].ink}`), el('span', '', S.kinds[k].key || S.kinds[k].name));
     ul.append(li);
   }
   boxes.append(ul);
+  if ([...m.nodes, ...m.edges].some((x) => outsideOn(x.id).length)) boxes.append(el('p', 'p-note', 'A small blue label such as "Tariffs: hurts" is something outside the company that touches this box or link, and which way it pushes.'));
   const links = section('Links');
   const ul2 = el('ul', 'key');
   for (const k of [...new Set(m.edges.map((e) => e.kind))]) {
@@ -1241,7 +1454,7 @@ function keyPanel() {
     const p = sv('path', 'link-line');
     p.setAttribute('d', 'M2 6H42'); p.setAttribute('stroke-width', '2.5');
     g.append(p); s.append(g);
-    li.append(s, el('span', '', S.edgeKinds[k]));
+    li.append(s, el('span', '', linkWords(k)));
     ul2.append(li);
   }
   links.append(ul2);
@@ -1318,7 +1531,9 @@ function stepWalk(i) {
   lit();
   // The view moves in on what this step is about, with some of the map around it for bearings.
   const b = boundsOf(Object.fromEntries(st.focus.map((id) => [id, V.pos[id]])));
-  frame({ x0: b.x0 - 150, y0: b.y0 - 90, x1: b.x1 + 150, y1: b.y1 + 90 }, true, 1.05);
+  // On a small window a step with many boxes would shrink them past reading. It then opens at a readable size, with the box the step names first in view.
+  const lead = st.focus.find((id) => V.pos[id]);
+  frame({ x0: b.x0 - 150, y0: b.y0 - 90, x1: b.x1 + 150, y1: b.y1 + 90 }, true, 1.05, true, lead ? boundsOf({ [lead]: V.pos[lead] }) : null);
 }
 
 function endWalk(quiet) {
