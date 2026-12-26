@@ -1,7 +1,7 @@
 // What a board is, and the rules a map must pass before it is drawn. The server and the
 // command-line tool both use this file, so a map is checked the same way wherever it enters.
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.4.0';
 
 /** The six maps every company explanation must have, in the order they are drawn. */
 export const BASE_MAPS = [

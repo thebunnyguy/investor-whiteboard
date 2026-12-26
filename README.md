@@ -57,7 +57,7 @@ It is all for understanding a business. It never tells you to buy or sell, and n
 
 ## Install
 
-You need [Node.js 18+](https://nodejs.org) and Claude Code or Codex. There is nothing else to install: no dependencies, no API keys. The repository is private, so the machine must be signed in to a GitHub account that can read it (`gh auth login`).
+You need [Node.js 18+](https://nodejs.org) and Claude Code or Codex. There is nothing else to install: no dependencies, no API keys. The repository is public, so no GitHub sign-in is needed.
 
 ### Claude Code
 
