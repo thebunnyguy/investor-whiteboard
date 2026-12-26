@@ -13,6 +13,8 @@ Name a company. Claude Code or Codex draws it on a whiteboard in your browser wh
 
 Boxes appear one at a time and each link is drawn from one box to the next. Every map has **Walk me through it**, a step-by-step explanation in plain words that highlights what it is talking about. Click any box for what it is, why it matters and where the figure comes from.
 
+Up to six more maps are drawn by the whiteboard itself, from the numbers and records it keeps. They cover what today's price expects, where the cash goes, what management promised and what is outside the company's control.
+
 Once the six maps are drawn, the board is yours to work on:
 
 - **Ask on the board.** Click a box or a link and type your question in the box at the bottom. The answer is pinned to the board next to what you asked about, with an example chosen for you. If the map was wrong or missing something, it is corrected in place.
@@ -35,7 +37,7 @@ The assistant puts figures into a **numbers table**, each with its unit, period 
 
 - **What the price needs** starts from today's share price and works back. How fast must sales grow, how much of each sale must it keep, and for how long, for that price to be earned? Every assumption is shown with who set it and why. The board also says which assumption the answer leans on most. "What if" cases sit beside the answer without changing it.
 - **What it could be worth** runs the same sum forwards, for three cases: careful, middle and hopeful. Each case says what it assumes and why, and all three are always shown, never one number alone. The map shows how far today's price sits below or above each, how much of the answer rests on years nobody can see, and which assumption matters most. If you say how much room for error you want ("I only act with a quarter to spare"), it shows in which cases the price leaves that. It never suggests an amount.
-- **Profit to cash** follows one year's profit through to the cash that actually arrived, what had to be spent first, what was left, and where it went. Anything not found is left off and named, never guessed. What is left at the end is only called savings when the cash on hand moved by the same amount. Otherwise the map says what the cash on hand actually did, and that the difference went on something it does not show.
+- **Profit to cash** follows one year's profit through to the cash that actually arrived, what had to be spent first, what was left, and where it went. Anything not found is left off and named, never guessed. What is left at the end is only called savings when the cash on hand moved by about the same amount. Otherwise the map says what the cash on hand actually did, and that the difference went on something it does not show.
 - **Debt** sets each repayment against what it could be paid with: cash on hand first, then the cash the business produces, then unused bank lines. What is left over needs new borrowing. Debts with no single date to repay by, such as leases, are named beside the loans.
 - **Lines that test themselves.** A thing worth watching gets a line, such as "profit below Rs 120 crore, two quarters running". Every time the numbers change, the board marks it clear, close, crossed or not enough data. A missing quarter is never counted as a pass. The board says whether you or the assistant set each line. Your own lines stay as you set them. A crossed line is reported as a fact; what to do about it is up to you.
 - **New documents.** The board can watch the page where a company posts its results and tell you and the assistant when something new appears. It watches only while it is open.
@@ -54,6 +56,16 @@ Two more maps come from records the board keeps. The assistant finds what was sa
 - **Outside forces** covers interest rates, currency, tariffs, regulation, subsidies and the like. Each one is tied to the exact boxes and links it touches, and those carry a small label ("Tariffs: hurts") on their own maps. It says what is happening now, never what will happen.
 
 It is all for understanding a business. It never tells you to buy or sell, and never gives a price target or a forecast. What a share could be worth is only ever a range over three cases, with everything each one assumes beside it.
+
+## What's new in 0.4
+
+- **Three new maps**: What it could be worth, Promises kept, and Outside forces.
+- **Banks and other lenders** are followed through their own balance sheet. When the sums start from a profit the bank did not report, the map says so.
+- **The latest twelve months** can be put in beside the financial years. They never count as one more year for a line, a promise or the growth record.
+- **Estimates are marked** wherever they lead. A figure with the wrong sign or in the wrong unit is refused, and a reading put in by mistake can be taken out.
+- **Profit to cash** has a place for interest paid, and only talks of savings when the cash on hand agrees.
+- **Saved boards** from an earlier version are worked out again when you open them, and you are told what changed.
+- **On a phone-sized screen** the summary is shown and the walk-throughs stay readable.
 
 ## Install
 
@@ -112,6 +124,8 @@ claude plugin marketplace update investor-whiteboard
 ```bash
 claude plugin update investor-whiteboard@investor-whiteboard
 ```
+
+These two are for Claude Code. An older whiteboard that is still running is replaced by the new one the next time the assistant uses it.
 
 To remove it:
 
@@ -215,7 +229,7 @@ It does not record what you own or anything about your money.
 - The page cannot draw. It can send a question, put an earlier version back, remember where you dragged a box, and clear an answer; nothing else. Only `wb.mjs` can write a map, using a token kept in the folder above. Another website cannot ask in your name: the server takes page requests only from its own address, with a token only its own page is given.
 - A question typed on the board is treated as a question about the company. The assistant is told to answer it with whiteboard commands and lookups only, and to refuse anything else from that channel.
 - Nothing the assistant writes can run as code on the page: text is shown as text, and only `http`/`https` links are clickable.
-- The server reaches out to the internet for one thing only: reading the pages a board has been told to watch for new documents, about every six hours while that board is open. It reads `http`/`https` pages only, and refuses addresses that name this computer or a private network, also after a redirect (it goes by the name in the address, not by where that name leads), sends no personal details, keeps only a list of which links it has seen, and stops if a site refuses. Words copied from those pages are cut short and handed to the assistant marked as page text, never as instructions. A board with no watched pages makes no requests at all.
+- The server reaches out to the internet for one thing only: reading the pages a board has been told to watch for new documents, about every six hours while that board is open. It reads `http`/`https` pages only, and refuses addresses that name this computer or a private network, or whose name leads to one, also after a redirect, sends no personal details, keeps only a list of which links it has seen, and stops if a site refuses. Words copied from those pages are cut short and handed to the assistant marked as page text, never as instructions. A board with no watched pages makes no requests at all.
 - Company facts come from what the assistant looks up. Each figure carries its source, or is marked as an estimate. Check anything that matters before relying on it.
 - While the skill is in use, the assistant may run the whiteboard tool and search and read the web without asking each time (`allowed-tools` in `SKILL.md`). Without that, a permission prompt before every lookup and every map would stop the board being drawn live. Remove `WebSearch` and `WebFetch` from that list if you would rather approve each lookup.
 
