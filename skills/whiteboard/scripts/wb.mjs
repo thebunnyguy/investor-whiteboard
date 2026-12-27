@@ -7,9 +7,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EFFECTS, FORCE_KINDS } from './lib/forces.mjs';
-import { BUILD } from './lib/build.mjs';
+import { ensureServer, health, sleep, stopServer } from './lib/control.mjs';
 import { BASE_MAPS, VERSION, localDay } from './lib/model.mjs';
-import { PATHS, ensureHome, readAsked, readHistory, readJson, readProfile, readViews, remember } from './lib/store.mjs';
+import { PATHS, readAsked, readHistory, readProfile, readViews, remember } from './lib/store.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex' };
@@ -85,7 +85,7 @@ The investor
   view change <id> "<their new words>"  |  view withdraw <id> --because "<their words>"  |  view list
 
 Boards
-  show                         Print the board as JSON
+  show [map]                   Print the board, or one map of it, as JSON
   boards | load <board-id> | clear
   sample [--pause <seconds>]   Draw a made-up company, to show how the board works. Nothing is saved
   status | stop
@@ -116,71 +116,33 @@ function detectAgent(args) {
   return null;
 }
 
-async function health(info) {
-  if (!info) return null;
-  try {
-    const r = await fetch(`http://127.0.0.1:${info.port}/api/health`, { signal: AbortSignal.timeout(1200) });
-    const body = await r.json();
-    return body.ok ? body : null;
-  } catch { return null; }
-}
-
-async function ensureServer({ start = true, stopping = false } = {}) {
-  ensureHome();
-  let info = readJson(PATHS.server);
-  let alive = await health(info);
-  // A server left running from an older copy of the plugin is replaced, so the page and the rules always match. The version number alone
-  // cannot say that, because a copy can change without it moving. So the code itself is stamped, and a server with another stamp is replaced.
-  // The board that was on its wall is put back on the new one's.
-  let wall = null;
-  let old = false;
-  if (alive && (alive.version !== VERSION || alive.build !== BUILD)) {
-    if (stopping) return { info, alive, started: false }; // it is about to be stopped anyway, whichever copy it is
-    old = true;
-    wall = alive.board || null;
-    try { process.kill(info.pid, 'SIGTERM'); } catch { /* already stopped */ }
-    await new Promise((r) => setTimeout(r, 400));
-    alive = null;
-  }
-  if (alive) return { info, alive, started: false };
-  // A command that only looks (status) starts nothing. But one that has just stopped an older server puts a current one in its place,
-  // so a page that is open is not left with nothing behind it.
-  if (!start && !old) return { info: null, alive: null, started: false };
-  // Two commands sent at the same moment must not each start a server. The first takes a lock; the second waits for the first one's server.
-  const lock = `${PATHS.server}.starting`;
-  const take = () => { try { fs.writeFileSync(lock, String(process.pid), { flag: 'wx' }); return true; } catch { return false; } };
-  let mine = take();
-  if (!mine) { try { if (Date.now() - fs.statSync(lock).mtimeMs > 15000) { fs.unlinkSync(lock); mine = take(); } } catch { /* another command cleared it first */ } }
-  const release = () => { if (mine) { try { fs.unlinkSync(lock); } catch { /* already gone */ } } };
-  if (mine) {
-    try { fs.unlinkSync(PATHS.server); } catch { /* no stale file */ }
-    const child = spawn(process.execPath, [path.join(HERE, 'server.mjs')], { detached: true, stdio: 'ignore', env: process.env });
-    child.unref();
-  }
-  for (let i = 0; i < 60; i++) {
-    await new Promise((r) => setTimeout(r, 150));
-    info = readJson(PATHS.server);
-    alive = await health(info);
-    if (alive) {
-      release();
-      if (wall && mine) {
-        try { await fetch(`http://127.0.0.1:${info.port}/api/cmd`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-whiteboard-token': info.token }, body: JSON.stringify({ cmd: 'load', id: wall }) }); alive = (await health(info)) || alive; } catch { /* the board is saved; it can be loaded by hand */ }
-      }
-      return { info, alive, started: true };
+async function send(cmd, payload, args, how) {
+  for (let tries = 0; ; tries++) {
+    const { info } = await ensureServer(how);
+    if (!info) throw new Error('The whiteboard is not running. Start it with: open');
+    let r;
+    try {
+      r = await fetch(`http://127.0.0.1:${info.port}/api/cmd`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-whiteboard-token': info.token },
+        body: JSON.stringify({ cmd, agent: detectAgent(args), ...payload })
+      });
+    } catch (err) {
+      // Nobody answered at all, so nothing was done: another copy was taking over just then. It is safe to ask the new one.
+      if (err?.cause?.code === 'ECONNREFUSED' && tries < 3) { await sleep(200); continue; }
+      throw err;
     }
+    // A server that has just taken over does not know the old one's token, and refuses before doing anything.
+    if (r.status === 403 && tries < 3) { await sleep(200); continue; }
+    return { res: await r.json(), info };
   }
-  release();
-  throw new Error('The whiteboard server did not start. Check that Node 18 or newer is installed, then try: open.');
 }
 
-async function send(cmd, payload, args) {
-  const { info } = await ensureServer();
-  const r = await fetch(`http://127.0.0.1:${info.port}/api/cmd`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-whiteboard-token': info.token },
-    body: JSON.stringify({ cmd, agent: detectAgent(args), ...payload })
-  });
-  return { res: await r.json(), info };
+/** A page that was open on a server that has been replaced finds the new one by itself within a couple of seconds. Until it has, it must not be taken for no page at all. */
+async function pagesBack(info, alive, replaced) {
+  let now = alive;
+  if (replaced && replaced.pages) for (let i = 0; i < 25 && !now.pages; i++) { await sleep(200); now = (await health(info).catch(() => null)) || now; }
+  return now;
 }
 
 function openBrowser(url) {
@@ -301,20 +263,22 @@ async function main() {
       return;
 
     case 'open': {
-      const { info, alive, started } = await ensureServer();
+      const { info, alive: first, started, replaced } = await ensureServer();
       await send('hello', {}, args);
+      const alive = await pagesBack(info, first, replaced);
       let opened = false;
       // The browser is opened only when no page is showing the board yet, so asking twice never opens a second tab.
       if (!alive.pages && !args['no-browser'] && !process.env.WHITEBOARD_NO_BROWSER) opened = openBrowser(url(info));
       console.log(`Whiteboard: ${url(info)}`);
-      console.log(started ? 'Started with clean white space.' : alive.board ? `Already running, showing board ${alive.board}.` : 'Already running, with clean white space.');
+      console.log(replaced ? `An older copy of the whiteboard was running. This one has taken its place${alive.board ? `, with board ${alive.board} back on the wall` : ', with clean white space'}.` : started ? 'Started with clean white space.' : alive.board ? `Already running, showing board ${alive.board}.` : 'Already running, with clean white space.');
       console.log(alive.pages ? `${alive.pages} page${alive.pages === 1 ? ' is' : 's are'} already showing it.` : opened ? 'Opened it in the browser.' : 'No page is showing it yet. Open the address above for the investor.');
       return;
     }
 
     case 'status': {
-      const { info, alive } = await ensureServer({ start: false });
-      if (!alive) { console.log('The whiteboard is not running. Start it with: open'); return; }
+      const { info, alive: first, replaced } = await ensureServer({ start: false });
+      if (!first) { console.log('The whiteboard is not running. Start it with: open'); return; }
+      const alive = await pagesBack(info, first, replaced);
       const { res } = await send('show', {}, args);
       const b = res.board;
       console.log(`Whiteboard: ${url(info)} (${alive.pages} page${alive.pages === 1 ? '' : 's'} showing it)`);
@@ -499,11 +463,21 @@ async function main() {
       const limit = args.for === undefined || args.for === true ? 8 * 3600 : Math.max(5, Number(args.for) || 0);
       const id = Math.random().toString(36).slice(2, 10);
       const until = Date.now() + limit * 1000;
+      // Listening never starts a whiteboard and never replaces one: there would be nothing on it to be asked about.
+      const asItIs = { start: false, replace: false };
+      if (!(await ensureServer(asItIs)).alive) { console.log('The whiteboard is not running, so there is nothing to listen to. Start it with: open'); return; }
       for (;;) {
         let res;
-        try { ({ res } = await send('next', { listener: id }, args)); } catch { await new Promise((r) => setTimeout(r, 2000)); if (Date.now() > until) break; continue; }
+        try { ({ res } = await send('next', { listener: id }, args, asItIs)); } catch { res = { stopped: true }; }
         if (res.replaced) { console.log('Another session is now listening for questions from the board. This one has stopped.'); return; }
-        if (res.stopped) { console.log('The whiteboard was stopped.'); return; }
+        if (res.stopped) {
+          // It may only be a newer copy taking over, which takes a few seconds. Then this goes on listening to the new one.
+          let back = false;
+          for (const by = Date.now() + 8000; !back && Date.now() < by;) { await sleep(400); back = !!(await ensureServer(asItIs).catch(() => ({ alive: null }))).alive; }
+          if (back) continue;
+          console.log('The whiteboard was stopped.');
+          return;
+        }
         if (res.question) { printQuestion(res); return; }
         if (res.news) { printNews(res); return; }
         if (Date.now() > until) break;
@@ -740,8 +714,9 @@ async function main() {
     }
 
     case 'show': {
-      const { res } = await send('show', {}, args);
-      console.log(JSON.stringify(res.board, null, 2));
+      const { res } = await send('show', { map: args._[0] }, args);
+      if (!res.ok) return void report(res, '');
+      console.log(JSON.stringify(res.map || res.board, null, 2));
       return;
     }
 
@@ -773,7 +748,8 @@ async function main() {
       const sample = JSON.parse(fs.readFileSync(path.join(HERE, 'sample.json'), 'utf8'));
       const pause = Math.max(0, Number(args.pause === true ? 6 : args.pause ?? 6)) * 1000;
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const { info, alive } = await ensureServer();
+      const { info, alive: first, replaced } = await ensureServer();
+      const alive = await pagesBack(info, first, replaced);
       if (!alive.pages && !args['no-browser'] && !process.env.WHITEBOARD_NO_BROWSER && openBrowser(url(info))) await wait(2500);
       const c = sample.company;
       let { res } = await send('new', { name: c.name, ticker: c.ticker, exchange: c.exchange, line: c.line, sample: true }, args);
@@ -793,10 +769,7 @@ async function main() {
     }
 
     case 'stop': {
-      const { info, alive } = await ensureServer({ start: false, stopping: true });
-      if (!alive) { console.log('The whiteboard is not running.'); return; }
-      try { process.kill(info.pid, 'SIGTERM'); } catch { /* already stopped */ }
-      console.log('Whiteboard stopped. Saved boards are kept.');
+      console.log(await stopServer() ? 'Whiteboard stopped. Saved boards are kept.' : 'The whiteboard is not running.');
       return;
     }
 

@@ -1,7 +1,7 @@
 // What a board is, and the rules a map must pass before it is drawn. The server and the
 // command-line tool both use this file, so a map is checked the same way wherever it enters.
 
-export const VERSION = '0.4.0';
+export const VERSION = '0.4.1';
 
 /** The six maps every company explanation must have, in the order they are drawn. */
 export const BASE_MAPS = [
@@ -60,7 +60,7 @@ export const NODE_KINDS = table({
   rule: { name: 'Your own rule', ink: 'violet' },
   promise: { name: 'What was promised', ink: 'ink' },
   kept: { name: 'What happened', ink: 'green', key: 'Kept on time' },
-  slipped: { name: 'What happened', ink: 'mark', key: 'Late, pushed back, or no answer yet' },
+  slipped: { name: 'What happened', ink: 'mark', key: 'Late, or pushed back' },
   broken: { name: 'What happened', ink: 'red', key: 'Not kept, or dropped' },
   notdue: { name: 'What happened', ink: 'ink', key: 'Not due yet, or just fallen due' },
   record: { name: 'Taken together', ink: 'solid' },
@@ -478,6 +478,14 @@ export function upgradeBoard(board) {
   for (const k of ['views', 'chat', 'reports', 'followUps', 'sources', 'maps', 'figures', 'lines', 'whatifs', 'peers', 'promises', 'forces']) if (!Array.isArray(board[k])) board[k] = [];
   for (const k of ['assume', 'cases']) if (!board[k] || typeof board[k] !== 'object') board[k] = {};
   for (const k of ['debt', 'room']) if (board[k] === undefined) board[k] = null;
+  // An entry that is not one at all (a damaged file) is left out, so the rest of the board still opens.
+  const whole = (xs) => list(xs).filter((x) => x && typeof x === 'object');
+  for (const k of ['views', 'chat', 'reports', 'sources', 'maps', 'figures', 'lines', 'whatifs', 'peers', 'promises', 'forces']) board[k] = whole(board[k]);
+  for (const f of board.figures) f.points = whole(f.points).filter((p) => typeof p.period === 'string' && typeof p.value === 'number');
+  board.figures = board.figures.filter((f) => f.points.length);
+  for (const p of board.promises) for (const k of ['moved', 'log', 'source']) p[k] = list(p[k]);
+  for (const f of board.forces) { f.touches = whole(f.touches); for (const k of ['log', 'source']) f[k] = list(f[k]); }
+  for (const m of board.maps) { m.nodes = whole(m.nodes); m.edges = whole(m.edges); m.columns = list(m.columns); m.walkthrough = whole(m.walkthrough); for (const n of m.nodes) n.source = list(n.source); }
   if (!board.watch || typeof board.watch !== 'object') board.watch = { pages: [], news: [] };
   for (const k of ['pages', 'news']) if (!Array.isArray(board.watch[k])) board.watch[k] = [];
   for (const l of board.lines) if (!Array.isArray(l.log)) l.log = [];

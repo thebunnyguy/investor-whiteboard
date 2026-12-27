@@ -14,14 +14,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BASE_MAPS, BASIS, EDGE_KINDS, LIMITS, NODE_KINDS, SOURCE_TYPES, TOOL_FROM, TOOL_MAPS, VERSION, VIEW_STANDINGS, checkMap, checkSources, heldViews, isId, list, localDay, missingForDone, newBoard, putMap, putSources, str, toAgentMap, upgradeBoard } from './lib/model.mjs';
 import { applyPatch, briefReport, checkAnswer, describeChange, factLedger, lineMoved, planReconcile, pushVersion, putNote, runChecks, staleText, undoTarget } from './lib/change.mjs';
-import { BUILD } from './lib/build.mjs';
+import { BUILD, BUILT } from './lib/build.mjs';
 import { PLACE, TOOL_DRAW, comesTo, dragWords, dueIds, grewLine, growWords, plainAssume, plainCases, roomWords } from './lib/draw.mjs';
 import { forceMoved, planForces } from './lib/forces.mjs';
-import { PROMISE_STATES, planPromises, promiseMoved, promiseMoves } from './lib/promises.mjs';
+import { PROMISE_STATES, planPromises, promiseMoved, promiseMoves, tally } from './lib/promises.mjs';
 import { ASSUME, CASES, KNOWN, checkNumbers, exact, lineWords, mergeNumbers, monthOf, per, periodName, priceNeeds, series, spanOf, valueCases, withUnit } from './lib/sums.mjs';
 import { cap, joinAnd } from './lib/words.mjs';
 import { MAX_PAGES, checkPage, leadsInside, safeUrl } from './lib/watch.mjs';
-import { PATHS, addAsked, addHistory, companyKey, ensureHome, listBoards, loadBoard, loadVersions, mergeViews, readViews, saveBoard, saveVersions, saveViews, writeJson } from './lib/store.mjs';
+import { PATHS, addAsked, addHistory, companyKey, ensureHome, listBoards, loadBoard, loadVersions, mergeViews, readJson, readViews, saveBoard, saveVersions, saveViews, writeJson } from './lib/store.mjs';
 
 const ASSETS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'assets');
 const FILES = {
@@ -34,6 +34,7 @@ const FILES = {
 const FIRST_PORT = Number(process.env.WHITEBOARD_PORT) || 4517;
 const TOKEN = crypto.randomBytes(24).toString('hex'); // the command-line tool's
 const PAGE = crypto.randomBytes(18).toString('hex'); // the page's: enough to ask, never enough to draw
+const BOOT = crypto.randomBytes(6).toString('hex'); // which run of the server this is. A page that finds another one reads everything again.
 const AGENT_NAMES = { claude: 'Claude Code', codex: 'Codex' };
 const HOLD_MS = 25_000; // how long one "is there a question?" call is held open
 
@@ -42,7 +43,7 @@ let board = null;
 let versions = []; // every earlier state of every map on this board
 let checks = null;
 let agent = null; // which assistant last spoke to the server
-let seq = 0;
+let seq = Date.now(); // counts what the pages are told. It starts at the time, so it can never match the count of an earlier run by chance.
 const clients = new Set();
 let port = FIRST_PORT;
 
@@ -52,7 +53,7 @@ let listener = null; // the id of the waiting session; a new one takes over from
 let lastWaitAt = 0;
 let wasListening = false;
 
-const history = () => versions.slice(-60).map(({ map, ...v }) => v);
+const history = (mapId) => (mapId ? versions.filter((v) => v.mapId === mapId) : versions).slice(-60).map(({ map, ...v }) => v);
 const working = () => !!board && board.chat.some((c) => c.state === 'working' && Date.now() - Date.parse(c.startedAt) < 15 * 60_000);
 const listening = () => waiters.size > 0 || Date.now() - lastWaitAt < 12_000 || working();
 // The page is told which pages are watched, not the long list of links already seen on each.
@@ -74,16 +75,24 @@ function casesView() {
     room: board.room ? { value: `${board.room.value}% or more`, said: board.room.said } : null
   };
 }
-const snapshot = () => ({ version: VERSION, seq, board: shown(), agent, agentName: AGENT_NAMES[agent] || null, checks, history: history(), listening: listening(), sumsView: sumsView() });
+const snapshot = () => ({ version: VERSION, build: BUILD, boot: BOOT, seq, board: shown(), agent, agentName: AGENT_NAMES[agent] || null, checks, history: history(), listening: listening(), sumsView: sumsView() });
 
+let held = null; // while a command runs, what it tells the pages waits here until the command is known to have worked
 function send(event, data) {
+  if (held) { held.push([event, data]); return; }
   seq += 1;
   const frame = `id: ${seq}\nevent: ${event}\ndata: ${JSON.stringify({ seq, ...data })}\n\n`;
   for (const res of clients) res.write(frame);
 }
 
+/**
+ * Whether this is still the server the store names. One that another has taken over from must never save its old copy of a board over
+ * newer work. And when the whole store has been deleted, nothing is written that would bring it back.
+ */
+const current = () => readJson(PATHS.server)?.pid === process.pid;
+
 function persist() {
-  if (!board || !board.company.name || board.sample) return;
+  if (!board || !board.company.name || board.sample || !current()) return;
   saveBoard(board);
   saveVersions(board.id, versions);
 }
@@ -91,6 +100,13 @@ function persist() {
 function tellListening() {
   const now = listening();
   if (now !== wasListening) { wasListening = now; send('listening', { listening: now }); }
+}
+
+/** The checks on the board as it stands. A fault in them must never keep a board from opening or a change from being saved, so it is shown as one more thing the checks found. */
+function checked() {
+  try { return runChecks(board); } catch (err) {
+    return { at: new Date().toISOString(), asOf: '', counts: { reported: 0, estimate: 0, opinion: 0, unverified: 0, worked: 0 }, issues: [{ level: 'conflict', map: null, node: null, text: `The checks could not be run on this board. That is a fault in the whiteboard, not in your figures (${err.message}).` }], lines: [], promises: [], record: tally([]), forces: [] };
+  }
 }
 
 const noBoard = { ok: false, errors: ['There is no board yet. Start one with: new "<company name>".'] };
@@ -110,7 +126,7 @@ function commit(agentMap, { action, note, exactEdges, pos, ref, batch, verb, too
 
 /** After any change: check the evidence again, save, and tell the pages. */
 function publish(r, extra = {}) {
-  checks = runChecks(board);
+  checks = checked();
   persist();
   send('map', { map: r.map, replaced: r.replaced, sources: board.sources, order: board.maps.map((m) => m.id), summary: r.summary, note: str(extra.note), action: extra.action || '', checks, history: history(), views: board.views });
 }
@@ -127,33 +143,49 @@ const inWords = (body) => { if (body && typeof body === 'object') for (const k o
  * because putting an old copy back after other commands have run would undo those.
  */
 function guarded(run, msg) {
-  const was = board ? JSON.stringify(board) : null;
-  const id = board ? board.id : null;
-  const last = versions.at(-1)?.n || 0;
+  const [wall, kept, was] = [board, versions.slice(), board ? JSON.stringify(board) : ''];
+  held = [];
+  const release = () => { const out = held; held = null; return out; };
+  // Only what the command changed is put back, on the same board. A look at the watched pages may be under way, and it goes on writing to this one.
   const putBackBoard = () => {
-    if (was === null || !board || board.id !== id || JSON.stringify(board) === was) return;
-    board = upgradeBoard(JSON.parse(was));
-    while (versions.length && versions.at(-1).n > last) versions.pop();
-    checks = runChecks(board);
+    release(); // the pages were told nothing yet, so there is nothing to take back: a reader in the middle of a map is left in peace
+    const swapped = board !== wall;
+    board = wall;
+    const touched = !!board && JSON.stringify(board) !== was;
+    if (touched) {
+      const old = JSON.parse(was);
+      for (const k of new Set([...Object.keys(board), ...Object.keys(old)])) if (JSON.stringify(board[k]) !== JSON.stringify(old[k])) { if (k in old) board[k] = old[k]; else delete board[k]; }
+    }
+    const moved = versions.length !== kept.length || versions.some((v, i) => v !== kept[i]);
+    versions = kept;
+    if (!swapped && !touched && !moved) return;
+    checks = board ? checked() : null;
     persist();
-    send('board', snapshot());
   };
   let out;
   try { out = run(msg); } catch (err) { putBackBoard(); throw err; }
-  if (out && typeof out.then === 'function') return out;
-  if (out && out.ok === false) putBackBoard();
+  if (out && out.ok === false) { putBackBoard(); return out; }
+  for (const [event, data] of release()) send(event, data);
   return out;
 }
 
 /** Points everything that named a repayment's box on the Debt map at its new name: outside forces (on the box or on a link to it), the chat, pinned answers and lines. */
 function renameDue(b, to) {
   const m = b.maps.find((x) => x.id === 'debt');
+  // The box itself takes its new name on the map that is up now, so it keeps the place it was dragged to and is not reported as a new box.
+  if (m) {
+    for (const n of m.nodes) n.id = to(n.id);
+    for (const e of m.edges) { e.from = to(e.from); e.to = to(e.to); e.id = `${e.from}>${e.to}`; }
+    for (const w of list(m.walkthrough)) w.focus = list(w.focus).map(to);
+    m.pos = Object.fromEntries(Object.entries(m.pos || {}).map(([id, p]) => [to(id), p]));
+  }
   for (const f of list(b.forces)) for (const t of list(f.touches)) if (t.map === 'debt') { if (t.node) t.node = to(t.node); if (t.edge) t.edge = str(t.edge).split('>').map(to).join('>'); }
-  for (const c of list(b.chat)) if (c.map === 'debt' && c.node) c.node = to(c.node);
-  for (const n of list(m?.notes)) if (n.about && n.about.node) n.about.node = to(n.about.node);
+  const link = (e) => str(e).split('>').map(to).join('>');
+  for (const c of list(b.chat)) if (c.map === 'debt') { if (c.node) c.node = to(c.node); if (c.edge) c.edge = link(c.edge); }
+  for (const n of list(m?.notes)) if (n.about) { if (n.about.node) n.about.node = to(n.about.node); if (n.about.edge) n.about.edge = link(n.about.edge); }
   for (const l of list(b.lines)) if (l.map === 'debt' && l.node) l.node = to(l.node);
 }
-const byDate = (debt) => [...list(debt?.due)].sort((x, y) => str(x.by).localeCompare(str(y.by)));
+const byDate = (debt) => list(debt?.due).filter((x) => x && typeof x === 'object').sort((x, y) => str(x.by).localeCompare(str(y.by)));
 
 /**
  * On a board saved by an earlier version, each repayment on the Debt map was named by its place in the list
@@ -201,12 +233,15 @@ const onBoard = (kind) => board.maps.some((m) => m.id === kind && m.tool);
  * the pages. `follow` marks a map that only moved because another one did, so an undo steps over it.
  */
 function workOut(kind, note, { follow = false } = {}) {
-  const built = TOOL_DRAW[kind](board);
+  let built;
+  // A fault in working out one map must not take the rest of the board down with it: that map stays as it was, and it is said.
+  try { built = TOOL_DRAW[kind](board); } catch (err) { return { ok: false, errors: [`The ${TOOL_MAPS[kind]} map could not be worked out from what is recorded. That is a fault in the whiteboard, not in your figures (${err.message}).`] }; }
   if (built.errors.length) return { ok: false, errors: built.errors };
   const { errors, warnings } = checkMap(built.map, { sources: board.sources, views: heldViews(board, kind).map((v) => v.id), tool: true });
   if (errors.length) return { ok: false, errors: errors.map((e) => `The ${TOOL_MAPS[kind]} map could not be drawn from what is recorded: ${e}`) };
   // An older board may hold a map someone wrote by hand under this name. It makes way, and is kept.
   const byHand = board.maps.some((m) => m.id === kind && !m.tool);
+  if (kind === 'debt') renameDueBoxes(board); // only now that the map can really be drawn with the new names
   const r = commit(built.map, { action: follow ? 'follow' : 'sums', note, tool: kind });
   return { ok: true, built, r, warnings: [...(byHand ? [`This board already had a map called "${kind}", written by hand. The whiteboard's own map has taken its place. The earlier one is kept: see history ${kind}.`] : []), ...list(built.warnings), ...warnings.filter((w) => !/12 or fewer reads better/.test(w))], summary: r.summary, changed: r.changed, replaced: r.replaced };
 }
@@ -256,7 +291,7 @@ function refreshTools(note, also = []) {
 
 /** Runs the checks and records every line that moved from one state to another, so a crossing is never lost between looks. */
 function recheck() {
-  checks = runChecks(board);
+  checks = checked();
   const now = new Date().toISOString();
   const moved = [];
   for (const l of checks.lines) {
@@ -276,7 +311,7 @@ function priceLines(built) {
   const yrs = (n) => `${n} year${n === 1 ? '' : 's'}`;
   const held = typeof r.assume.growth === 'number' ? `holding growth at ${r.assume.growth}%` : '';
   const out = [`Priced at ${r.price !== null ? `${withUnit(r.price, r.unit.split(/\s+/)[0], exact)} a share, ` : ''}${m(r.marketValue)} for all the shares (${periodName(r.priceDate, 'point')})${lender ? '' : r.target <= 0 ? `; its cash is more than ${r.debt > 0 ? 'the shares and its loans together' : 'that'}, so the business itself is priced at less than nothing` : `; the business itself ${m(r.target)} once cash is taken off${r.debt > 0 ? ' and loans added' : ''}`}.`];
-  out.push(`Under the assumptions set, ${need.line}${need.plain ? ` for ${yrs(r.assume.years)}` : ''}.${need.plain ? '' : ' Check the assumptions before reading anything into that.'}`);
+  out.push(`Under the assumptions set, ${need.line}.${need.plain ? '' : ' Check the assumptions before reading anything into that.'}`);
   // When growing faster stops helping, the reason is part of the answer.
   if (built.stuck && r.drag) out.push(`  ${dragWords(r.drag)}`);
   for (const k of ['margin', 'earns']) if (r.needs[k]) out.push(r.needs[k].value !== undefined ? `Or, ${held}: ${k === 'margin' ? 'keep' : 'earn'} ${r.needs[k].value} of every 100${r.needs.years.value !== undefined ? `, or keep growing for ${yrs(r.needs.years.value)}` : ''}.` : r.needs[k].none === 'low' ? `${cap(held)}, the price is earned at almost any level of profit.` : `${cap(held)}, no level of profit the sums can reach earns the price.`);
@@ -308,7 +343,7 @@ function valueLines(built) {
 
 function redrawForViews(mapId, note) {
   const stored = board.maps.find((m) => m.id === mapId);
-  if (!stored) { checks = runChecks(board); persist(); send('views', { views: board.views, checks }); return null; }
+  if (!stored) { checks = checked(); persist(); send('views', { views: board.views, checks }); return null; }
   const r = commit(toAgentMap(stored), { action: 'view', note, exactEdges: true });
   publish(r, { note, action: 'view' });
   return r;
@@ -319,7 +354,12 @@ function saveViewsNow() {
 }
 
 function putBack(target, action, note) {
-  const r = commit(toAgentMap(target.map), { action, note, exactEdges: true, pos: target.map.pos, ref: target.ref, verb: 'put back' });
+  // A box the investor has dragged stays where they put it, as long as it has the same place in the flow in both versions.
+  const live = board.maps.find((m) => m.id === target.mapId);
+  const flow = (m) => JSON.stringify([m.layout, m.columns]);
+  const stays = (n) => { const now = live.nodes.find((x) => x.id === n.id); return now && now.col === n.col && (now.group || '') === (n.group || '') && live.pos && live.pos[n.id]; };
+  const pos = live && flow(live) === flow(target.map) ? { ...target.map.pos, ...Object.fromEntries(target.map.nodes.filter(stays).map((n) => [n.id, live.pos[n.id]])) } : target.map.pos;
+  const r = commit(toAgentMap(target.map), { action, note, exactEdges: true, pos, ref: target.ref, verb: 'put back' });
   if (!r.changed) return { ok: true, nothing: true, summary: `The ${r.map.title} map is already as it was then.` };
   // Answers pinned since then stay; the map content is what goes back.
   publish(r, { note, action });
@@ -368,7 +408,7 @@ const COMMANDS = {
     versions = [];
     // What the investor has already said about this company comes with it.
     if (!sample) board.views = readViews(companyKey(board.company));
-    checks = runChecks(board);
+    checks = checked();
     persist();
     send('board', snapshot());
     return { ok: true, boardId: board.id, views: heldViews(board) };
@@ -418,11 +458,17 @@ const COMMANDS = {
   },
   undo({ map: mapId }) {
     if (!board) return noBoard;
-    const t = undoTarget(versions, mapId);
-    if (t.error) return fail(t.error);
-    if (t.target.map.tool) return fail(`The ${t.target.title} map is worked out from ${TOOL_FROM[t.target.map.tool].from}, so it cannot be put back by hand. ${cap(TOOL_FROM[t.target.map.tool].change)} and it works itself out again.`);
-    if (overTool(t.target)) return fail(overTool(t.target));
-    return putBack(t.target, 'undo', `Undid change ${t.cur.n}`);
+    const skip = new Set();
+    for (;;) {
+      const t = undoTarget(versions, mapId, skip);
+      if (t.error) return fail(t.error);
+      if (t.target.map.tool) return fail(`The ${t.target.title} map is worked out from ${TOOL_FROM[t.target.map.tool].from}, so it cannot be put back by hand. ${cap(TOOL_FROM[t.target.map.tool].change)} and it works itself out again.`);
+      if (overTool(t.target)) return fail(overTool(t.target));
+      const r = putBack(t.target, 'undo', `Undid change ${t.cur.n}`);
+      // The investor's own view stays on the map whatever is undone, so going back past the moment it was added changes nothing. Then it is the change before that one that is undone.
+      if (!r.nothing) return r;
+      skip.add(t.cur.n);
+    }
   },
   restore({ n }) {
     if (!board) return noBoard;
@@ -434,17 +480,17 @@ const COMMANDS = {
   },
   history({ map: mapId }) {
     if (!board) return noBoard;
-    return { ok: true, versions: history().filter((v) => !mapId || v.mapId === mapId) };
+    return { ok: true, versions: history(mapId) };
   },
   check() {
     if (!board) return noBoard;
-    checks = runChecks(board);
+    checks = checked();
     send('sums', sums()); // an open page shows what was just found, not what it was told last time
     return { ok: true, checks };
   },
   facts() {
     if (!board) return noBoard;
-    const now = runChecks(board);
+    const now = checked();
     return { ok: true, company: board.company, rows: factLedger(board), sources: board.sources, views: heldViews(board), asOf: now.asOf, figures: board.figures, lines: now.lines, promises: now.promises, forces: now.forces };
   },
   reconcile({ doc }) {
@@ -518,7 +564,7 @@ const COMMANDS = {
   },
   lines() {
     if (!board) return noBoard;
-    return { ok: true, lines: runChecks(board).lines, all: board.lines };
+    return { ok: true, lines: checked().lines, all: board.lines };
   },
   lineSet({ id, measure, when, level, runs, box, means, theirs }) {
     if (!board) return noBoard;
@@ -740,6 +786,7 @@ const COMMANDS = {
       errors.push(...trial.errors);
       if (errors.length) return fail(errors);
       putSources(board, d.sources);
+      renameDueBoxes(board); // an older board's names first, by the loans they were given for
       doubts = followLoans(board.debt, debt);
       board.debt = debt;
     } else if (!board.debt) return fail('No repayment dates have been given yet. Give them with: debt -  ({ "unit": "Rs crore", "asOf": "2026-03", "source": ["ar26"], "due": [{ "by": "2027-03", "amount": 250, "what": "Bank loans" }] }). If the company has no loans, there is no debt map to draw: say so on the Money flow map.');
@@ -762,7 +809,7 @@ const COMMANDS = {
   // ---- Watching for new documents ----
   watch() {
     if (!board) return noBoard;
-    return { ok: true, watch: publicWatch(), asOf: (checks || runChecks(board)).asOf };
+    return { ok: true, watch: publicWatch(), asOf: (checks || checked()).asOf };
   },
   watchAdd({ url, what }) {
     if (!board) return noBoard;
@@ -839,7 +886,7 @@ const COMMANDS = {
     view.standing = standing; view.note = str(note); view.noteAt = now;
     view.log.push({ at: now, what: 'evidence', standing, note: str(note) });
     saveViewsNow();
-    checks = runChecks(board);
+    checks = checked();
     persist();
     send('views', { views: board.views, checks });
     return { ok: true, view };
@@ -897,7 +944,7 @@ const COMMANDS = {
       q.answer = { text: str(a.text), example: str(a.example), map: mapId, note: note ? note.id : null, changed: since.slice(-3) };
     }
     board.status = '';
-    checks = runChecks(board);
+    checks = checked();
     persist();
     send('answer', { chat: board.chat, map: mapId, notes: board.maps.find((m) => m.id === mapId).notes, note: note ? note.id : null, status: board.status });
     tellListening();
@@ -919,7 +966,7 @@ const COMMANDS = {
     board.done = true;
     board.status = '';
     board.updatedAt = new Date().toISOString();
-    checks = runChecks(board);
+    checks = checked();
     persist();
     if (first && !board.sample) addHistory({ date: localDay(new Date(board.updatedAt)), company: board.company.name, ticker: board.company.ticker, boardId: board.id, maps: board.maps.map((m) => m.id), agent, note: String(note || '').slice(0, 300) });
     send('done', { done: true, unchecked: board.unchecked, checks });
@@ -941,7 +988,7 @@ const COMMANDS = {
     }
     // A board saved earlier is brought up to how this copy of the whiteboard would draw it today. Every map it works out itself is worked
     // out again: dates have passed, and an earlier version may have drawn or worded it differently. What cannot be drawn again is said.
-    renameDueBoxes(board);
+    const when = board.updatedAt; // opening a board is not working on it, so the list of saved boards keeps its date
     const redrawn = [];
     for (const kind of Object.keys(TOOL_MAPS)) {
       if (!onBoard(kind)) continue;
@@ -952,6 +999,7 @@ const COMMANDS = {
     // A line's last known state is taken as it stands today: opening a board is not news.
     for (const l of board.lines) l.state = null;
     recheck();
+    board.updatedAt = when;
     persist();
     send('board', snapshot());
     setTimeout(() => runWatch().catch(() => {}), 4000).unref();
@@ -963,8 +1011,11 @@ const COMMANDS = {
     send('board', snapshot());
     return { ok: true };
   },
-  show() {
-    return { ok: true, board: shown() };
+  show({ map: mapId } = {}) {
+    if (!mapId) return { ok: true, board: shown() };
+    if (!board) return noBoard;
+    const map = board.maps.find((m) => m.id === mapId);
+    return map ? { ok: true, map } : fail(`There is no "${mapId}" map on the board. It has: ${board.maps.map((m) => m.id).join(', ') || 'none yet'}.`);
   },
   boards() {
     return { ok: true, boards: listBoards() };
@@ -1072,7 +1123,11 @@ function next(msg, res) {
   return tellListening();
 }
 
+/** Nothing that arrives may bring the server down. An address that cannot be read is answered like any other mistake. */
 const server = http.createServer((req, res) => {
+  try { return answer(req, res); } catch { return res.headersSent ? req.destroy() : json(res, 400, { ok: false, error: 'That request could not be understood.' }); }
+});
+function answer(req, res) {
   if (!hostOk(req)) return json(res, 403, { ok: false, error: 'This whiteboard only answers on 127.0.0.1.' });
   const url = new URL(req.url, `http://127.0.0.1:${port}`);
 
@@ -1088,13 +1143,13 @@ const server = http.createServer((req, res) => {
       res.end(buf);
     });
   }
-  if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, version: VERSION, build: BUILD, pid: process.pid, pages: clients.size, board: board ? board.id : null, listening: listening() });
+  if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { ok: true, version: VERSION, build: BUILD, built: BUILT, pid: process.pid, pages: clients.size, board: board ? board.id : null, listening: listening() });
   // Another site cannot read this answer, so it cannot learn the page's token.
   if (req.method === 'GET' && url.pathname === '/api/state') keepCurrent(); // a page opened after a month has ended is given this month's judgement
   if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, { ...snapshot(), page: PAGE, kinds: NODE_KINDS, edgeKinds: EDGE_KINDS, basis: BASIS, sourceTypes: SOURCE_TYPES, standings: VIEW_STANDINGS, promiseStates: PROMISE_STATES, limits: { ask: LIMITS.ask }, baseMaps: BASE_MAPS.map(({ id, title }) => ({ id, title })) });
   if (req.method === 'GET' && url.pathname === '/api/events') {
     res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
-    res.write(`retry: 1500\nevent: hello\ndata: ${JSON.stringify({ seq })}\n\n`);
+    res.write(`retry: 1500\nevent: hello\ndata: ${JSON.stringify({ seq, boot: BOOT, build: BUILD })}\n\n`);
     clients.add(res);
     req.on('close', () => clients.delete(res));
     return undefined;
@@ -1123,7 +1178,7 @@ const server = http.createServer((req, res) => {
     });
   }
   return json(res, 404, { ok: false, error: 'Not found' });
-});
+}
 
 function listen(tries = 20) {
   server.once('error', (err) => {
@@ -1133,7 +1188,7 @@ function listen(tries = 20) {
   });
   server.listen(port, '127.0.0.1', () => {
     ensureHome();
-    writeJson(PATHS.server, { pid: process.pid, port, token: TOKEN, version: VERSION, build: BUILD, startedAt: new Date().toISOString() });
+    writeJson(PATHS.server, { pid: process.pid, port, token: TOKEN, version: VERSION, build: BUILD, built: BUILT, startedAt: new Date().toISOString() });
     console.log(`whiteboard: http://127.0.0.1:${port}`);
   });
 }
@@ -1176,6 +1231,10 @@ setInterval(keepCurrent, 60_000).unref(); // cheap: it only compares two months 
 
 // Keeps idle connections from being closed by anything in between.
 setInterval(() => { for (const res of clients) res.write(': keep-alive\n\n'); tellListening(); }, 20_000).unref();
+
+// A server the store no longer names cannot be reached by any command. It must not linger with an old copy of a board. (Twice in a row, in case the file was only being written.)
+let unnamed = 0;
+setInterval(() => { unnamed = current() ? 0 : unnamed + 1; if (unnamed > 1) stop(); }, 2000).unref();
 
 const stop = () => {
   persist();

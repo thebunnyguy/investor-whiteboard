@@ -101,17 +101,18 @@ export function planForces(input, board, opts = {}) {
   const measured = (x, where) => { if (given(x.measure) && !series(figures, x.measure)) errors.push(`${where}: "${x.measure}" is not in the numbers table. Put its readings in first with: numbers -`); return str(x.measure); };
 
   const added = [];
+  const going = new Set(list(d.remove).map((x) => (typeof x === 'string' ? x : x?.id))); // taken off in this same go, so the right one can take its place
   const changed = []; // { id, text }: what is worth telling. A better source for the same words is not news.
   for (const [i, x] of list(d.add).entries()) {
     const where = `add[${i}]${x && str(x.label) ? ` "${str(x.label)}"` : ''}`;
     if (!x || typeof x !== 'object') { errors.push(`${where}: must be an object.`); continue; }
     const before = errors.length;
     if (!Object.hasOwn(FORCE_KINDS, str(x.kind))) errors.push(`${where}: "kind" must be one of: ${Object.keys(FORCE_KINDS).join(', ')}.`);
-    const label = text(x.label, where, 'label', 3, FORCE_LIMITS.label);
+    const label = own(text(x.label, where, 'label', 3, FORCE_LIMITS.label), where, 'label');
     const now = own(text(x.now, where, 'now', 20, FORCE_LIMITS.now), where, 'now');
     const since = given(x.since) ? day(x.since, where, 'since', 'when it began') : '';
     const f = { id: nextId(next, 'f'), kind: x.kind, label, now, since, ...basisOf(x, where), measure: measured(x, where), touches: places(x.touches, where), off: false, at, updatedAt: at, lookedAt: at, log: [{ at, what: 'recorded', now }] };
-    if (next.some((o) => !o.off && o.label.toLowerCase() === label.toLowerCase())) errors.push(`${where}: this is already recorded. Say what has changed about it under "update".`);
+    if (next.some((o) => !o.off && !going.has(o.id) && o.label.toLowerCase() === label.toLowerCase())) errors.push(`${where}: this is already recorded. Say what has changed about it under "update".`);
     if (errors.length > before) continue;
     next.push(f);
     added.push(f.id);
@@ -124,7 +125,7 @@ export function planForces(input, board, opts = {}) {
     const before = errors.length;
     const u = {};
     if (given(x.kind)) { if (Object.hasOwn(FORCE_KINDS, str(x.kind))) u.kind = x.kind; else errors.push(`${where}: "kind" must be one of: ${Object.keys(FORCE_KINDS).join(', ')}.`); }
-    if (given(x.label)) u.label = text(x.label, where, 'label', 3, FORCE_LIMITS.label);
+    if (given(x.label)) u.label = own(text(x.label, where, 'label', 3, FORCE_LIMITS.label), where, 'label');
     if (given(x.since)) u.since = day(x.since, where, 'since', 'when it began');
     if (x.measure !== undefined) u.measure = given(x.measure) ? measured(x, where) : '';
     if (x.touches !== undefined) u.touches = places(x.touches, where);
@@ -150,6 +151,7 @@ export function planForces(input, board, opts = {}) {
     if (!f) continue;
     const why = str(x?.why);
     if (why.length < 10 || why.length > FORCE_LIMITS.why) { errors.push(`remove[${i}]: say "why" it no longer matters, in a plain sentence (10 to ${FORCE_LIMITS.why} characters).`); continue; }
+    own(why, `remove[${i}]`, 'why');
     f.off = true;
     f.log.push({ at, what: 'removed', why });
     removed.push(f.id);
@@ -175,7 +177,7 @@ export function forceRows(board, today = new Date()) {
     const asOf = f.source.map((id) => dateOf.get(id)).filter((d) => /^\d{4}(-\d{2}(-\d{2})?)?$/.test(d || '')).sort().at(-1) || '';
     // How old what it says is: by its document's date, or by when it was last recorded if the document carries none.
     // A year alone is taken as its end, never as its start.
-    const seen = monthOf(str(f.lookedAt || f.updatedAt || f.at));
+    const seen = monthOf(new Date(str(f.lookedAt || f.updatedAt || f.at))); // on this computer's calendar, not the one in London
     const old = monthsApart(asOf ? (/^\d{4}$/.test(asOf) ? `${asOf}-12` : monthOf(asOf)) : seen, monthOf(today)) > FORCE_STALE;
     return {
       id: f.id, kind: f.kind, kindName: FORCE_KINDS[f.kind].name, chip: FORCE_KINDS[f.kind].short || f.label, label: f.label, now: f.now, since: f.since ? periodName(monthOf(f.since), 'point') : '', source: f.source, basis: f.basis,

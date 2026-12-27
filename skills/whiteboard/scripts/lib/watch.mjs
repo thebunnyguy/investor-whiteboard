@@ -10,7 +10,7 @@ import dns from 'node:dns/promises';
 import { str } from './model.mjs';
 
 const CLIENT = 'investor-whiteboard (checks a company\'s results page for new documents)';
-const PRIVATE = [/^localhost$/i, /\.localhost$/i, /\.local$/i, /\.internal$/i, /^127\./, /^10\./, /^192\.168\./, /^172\.(1[6-9]|2\d|3[01])\./, /^169\.254\./, /^0\./, /^::1?$/, /^f[cd][0-9a-f]{2}:/i, /^fe80:/i, /^::ffff:/i];
+const PRIVATE = [/^localhost$/i, /\.localhost$/i, /\.local$/i, /\.internal$/i, /^127\./, /^10\./, /^192\.168\./, /^172\.(1[6-9]|2\d|3[01])\./, /^169\.254\./, /^0\./, /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, /^198\.1[89]\./, /^::1?$/, /^f[cd][0-9a-f]{2}:/i, /^fe80:/i, /^::ffff:/i];
 /** Whether a host name or an address is this computer or a private network. A name may end in a dot and still be the same name. */
 const inside = (host) => PRIVATE.some((re) => re.test(String(host).replace(/^\[|\]$/g, '').replace(/\.$/, '')));
 /**

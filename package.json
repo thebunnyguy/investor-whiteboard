@@ -1,7 +1,7 @@
 {
   "name": "investor-whiteboard",
   "private": true,
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Investor whiteboard, a plugin for Claude Code and Codex. No dependencies: this file only gives `npm test` a home.",
   "license": "MIT",
   "type": "module",

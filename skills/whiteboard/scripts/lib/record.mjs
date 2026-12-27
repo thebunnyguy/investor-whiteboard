@@ -14,16 +14,26 @@ export const dayOf = (d) => `${monthOf(d)}-${String(d.getDate()).padStart(2, '0'
  */
 const ADVISES = new RegExp([
   "\\b(you|investors?) should\\b",
+  "\\b(shareholders?|stockholders?|holders|owners) should (buy|sell|hold|exit|avoid|stay|wait|get out|cash out|take (some )?profits?|book (some )?profits?)\\b",
   "\\bshould (buy|sell|hold|exit|avoid) (the |this |these |its |their |your |more )?(shares?|stock)\\b",
-  "(^|[.!?:;]\\s+|\\b(so|then|now) )(buy|sell|hold|exit|avoid|accumulate|dump) (the|this|these|more|your) (shares?|stock)\\b",
+  "(^|[.!?:;]\\s+|\\b(so|then|now) )(buy|sell|hold|exit|avoid|accumulate|dump) (the|this|these|your) (shares?|stock)\\b",
+  // "Hold more stock than a year ago" is about a shop's shelves, not about shares.
+  "(^|[.!?:;]\\s+|\\b(so|then|now) )(buy|sell|accumulate) more (shares|stock)\\b(?! (than|for|before|to|from|in|on|at)\\b)",
   "\\b(a|this|the) (share|stock) (is one )?to (buy|sell|hold|avoid|exit)\\b",
   "\\b(this|now) is (the|a good|a bad|the right|the wrong) time to (buy|sell|exit)\\b",
-  "\\bprice target\\b", "\\btarget price\\b",
+  "\\bprice target\\b",
+  // A government can set a target price for leaf or wheat. It is advice only where shares or those who rate them are named beside it.
+  "\\btarget price\\b(?=[^.!?]*\\b(shares?|stock|analysts?|brokers?|brokerages?|upside|downside)\\b)", "\\b(shares?|stock|analysts?|brokers?|brokerages?)\\b[^.!?]*\\btarget price\\b",
+  "\\b(fair|intrinsic|true) value\\b[^.!?]*\\b(a|per|each) share\\b", "\\b(shares?|stock) (is|are|would be|should be) worth\\b",
   "\\b(shares?|stock|company|it) (is|are|looks?|seems?|remains?) (\\w+ )?(under|over)valued\\b", "\\b(under|over)valued (shares?|stock|company)\\b",
   "\\b(shares?|stock) (is|are|looks?|seems?|remains?) (\\w+ )?(cheap|expensive)\\b",
   "\\b(is|as|it) a (strong )?(buy|sell)\\b(?![\\w-])"
 ].join('|'), 'i');
-const JUDGES = /\b(lied|liars?|lying (about|to)|(dis)?honest(ly|y)?|crooks?|crooked|fraudsters?|cheats|cheated (its |the )?(investors|shareholders|owners)|(un)?trustworthy|(cannot|can't|can not) be trusted|incompetent|clueless)\b/i;
+const JUDGES = /\b(lied|liars?|lying (about|to)|(dis)?honest(ly|y)?|crooks?|crooked|fraudsters?|cheats|cheated (its |the )?(investors|shareholders|owners)|(misled|deceived|duped|conned|misleading|deceiving) (its |the |their |his |her )?(investors|shareholders|owners|holders|the market)|(un)?trustworthy|(cannot|can't|can not) be trusted|incompetent|clueless)\b/i;
+/** "Honest" is also a brand, as in "the Honest Company". Followed by another name, it is not a verdict on anyone. */
+const BRANDS = /\bHonest(?=\s+\p{Lu})/gu;
+/** What a court or a regulator has found is a fact to record, in its words. */
+const RULED = /\b([Cc]ourts?|[Jj]udges?|[Tt]ribunals?|[Rr]egulators?|SEBI|SEC|RBI|FCA|FTC|[Ff]ined|[Rr]uled|[Cc]onvicted|[Aa]lleged|[Aa]lleges?)\b/;
 
 /**
  * The checks for one batch of changes. Everything found goes into `errors` and `warnings`.
@@ -55,7 +65,7 @@ export function checker(input, board, { today = new Date(), source = '' } = {}) 
     own(t, where, field, people = false) {
       const a = t.match(ADVISES);
       if (a) errors.push(`${where}: "${field}" says what to do or what a share is worth ("${a[0].trim()}"). Record what is happening, or what was said and done. What to do about it is the investor's to decide.`);
-      const j = people && t.match(JUDGES);
+      const j = people && !RULED.test(t) && t.replace(BRANDS, '').match(JUDGES);
       if (j) errors.push(`${where}: "${field}" passes judgement on people ("${j[0]}"). Record what they said they would do and what happened. The reader draws the conclusion.`);
       return t;
     },

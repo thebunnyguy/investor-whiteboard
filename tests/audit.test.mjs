@@ -73,14 +73,14 @@ test('"more than 60% a year" is said only when the sum was still rising at the f
   const wild = priced({ change: setPrice(480000) });
   const map = drawn(priceMap(wild), wild);
   assert.equal(box(map, 'grow').value, 'more than 60% a year');
-  assert.match(map.summary, /even 60% growth a year would not earn today's price/);
+  assert.match(map.summary, /even 60% growth a year for \d+ years would not earn today's price/);
 });
 
 test('a price that needs no growth says how far the business could shrink, and is never shown as a minus growth rate', () => {
   const board = priced({ assume: { ...ASSUMED, years: 5 }, change: setPrice(200) });
   const map = drawn(priceMap(board), board);
   assert.match(box(map, 'grow').value, /^none: could shrink \d+(\.\d)?%$/);
-  assert.match(map.summary, /today's price needs no growth: sales could shrink \d+(\.\d)?% a year and still earn it/);
+  assert.match(map.summary, /today's price needs no growth for 5 years: sales could shrink \d+(\.\d)?% a year, as long as they then grow 5% a year\./);
   lacks(wordsOf(map), /grow -\d|-\d+(\.\d)?% a year/);
   // Earned at every rate tried: said as that, not as "none" from the slowest rate alone.
   const free = priced({ change: setPrice(1) });
@@ -93,7 +93,7 @@ test('a lender that earns no more than its owners need is not told that growing 
   const map = drawn(priceMap(board), board);
   // Followed through its own balance sheet, such a lender is worth less the faster it grows, at every rate. So the price is earned only up to a rate.
   assert.equal(box(map, 'grow').value, 'no faster than 0.9%');
-  assert.match(box(map, 'grow').detail, /only if profit grows no faster than 0\.9% a year\. It earns 10 on each 100 of its funds, too little beside the 13% an owner needs for growing to add anything\./);
+  assert.match(box(map, 'grow').detail, /only if profit grows no faster than 0\.9% a year for 8 years\. It earns 10 on each 100 of its funds, too little beside the 13% an owner needs for growing to add anything\./);
   lacks(wordsOf(map), /Faster, and more|more than 60%|past a point/);
   // Priced above its own funds, nothing the sums try earns it. The sum is highest at the slowest rate tried, so the claim is kept to what was tried.
   const dear = lent(lender(1000, 10000, 12000), thin);

@@ -75,7 +75,8 @@ ul { list-style: none; }
 .box-line, .state { display: inline-block; margin-top: 7px; padding: 0 7px 1px; border-radius: 7px; border: 1.5px solid var(--faint); font-size: 11.5px; font-weight: 600; line-height: 1.5; color: var(--ink); background: var(--board); }
 .box-value + .box-line { margin-left: 6px; }
 .box-line.is-clear, .state.is-clear, .state.is-kept { border-color: var(--green); color: var(--green); background: var(--green-wash); }
-.box-line.is-close, .state.is-close, .state.is-slipped { border-color: var(--ink); background: var(--hl); }
+.box-line.is-close, .state.is-close, .state.is-slipped, .state.is-question { border-color: var(--ink); background: var(--hl); }
+.state.is-question { border-style: dashed; }
 .box-line.is-crossed, .state.is-crossed, .state.is-broken { border-color: var(--red); background: var(--red); color: #fff; }
 .box-line.is-short, .state.is-short { border-style: dashed; color: var(--soft); }
 .state { margin: 0 8px 0 0; }
@@ -97,7 +98,7 @@ ul { list-style: none; }
 @keyframes flash { from { box-shadow: 0 0 0 10px var(--hl); } to { box-shadow: 0 0 0 0 transparent; } }
 
 /* An answer pinned to the board, under the map, tied to what was asked about */
-.note { position: absolute; width: 330px; padding: 12px 15px 10px; background: var(--hl-soft); border: 2px solid var(--ink); border-radius: 4px 14px 14px 14px; cursor: default; user-select: text; -webkit-user-select: text; box-shadow: 3px 4px 0 rgba(29, 31, 39, 0.1); }
+.note { position: absolute; width: 330px; overflow-wrap: anywhere; padding: 12px 15px 10px; background: var(--hl-soft); border: 2px solid var(--ink); border-radius: 4px 14px 14px 14px; cursor: default; user-select: text; -webkit-user-select: text; box-shadow: 3px 4px 0 rgba(29, 31, 39, 0.1); }
 .note.is-in { animation: stamp 260ms cubic-bezier(0.2, 1.4, 0.4, 1); }
 .note-q { font-size: 12.5px; line-height: 1.4; color: var(--soft); margin-bottom: 6px; }
 .note-q::before { content: "You asked: "; font-weight: 600; }
@@ -281,6 +282,8 @@ ul { list-style: none; }
 
 /* The walk: one step at a time through the map */
 .walk { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); width: min(620px, calc(100vw - 28px)); padding: 14px 18px 14px; background: var(--board); border: 2px solid var(--ink); border-radius: 16px; box-shadow: 0 14px 34px rgba(29, 31, 39, 0.16); z-index: 9; }
+/* In a wide but short window it can stand beside the map. The page decides which leaves the map larger. */
+.walk.is-beside { left: auto; right: 22px; bottom: 22px; transform: none; width: 330px; }
 .walk-head { display: flex; justify-content: space-between; align-items: baseline; }
 .walk-count { font-size: 12.5px; font-weight: 600; color: var(--soft); font-variant-numeric: tabular-nums; }
 .walk h3 { margin-top: 4px; font: 600 21px/1.2 var(--display); }

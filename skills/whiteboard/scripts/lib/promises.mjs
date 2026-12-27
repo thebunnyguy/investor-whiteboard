@@ -14,7 +14,7 @@ export const PROMISE_STATES = table({
   kept: { name: 'Kept on time', kind: 'kept' },
   late: { name: 'Kept, but late', kind: 'slipped' },
   moved: { name: 'Pushed back', kind: 'slipped' },
-  silent: { name: 'Date passed, no word found', kind: 'slipped' },
+  silent: { name: 'Date passed, no word found', kind: 'question' },
   missed: { name: 'Not kept', kind: 'broken' },
   dropped: { name: 'Dropped', kind: 'broken' },
   due: { name: 'Just fallen due', kind: 'notdue' },
@@ -38,27 +38,31 @@ export const levelWords = (t, s, level = withUnit(given(t.atLeast) ? t.atLeast :
 const levelOf = (t) => (given(t.atLeast) ? t.atLeast : t.atMost);
 const met = (t, v) => (given(t.atLeast) ? v >= t.atLeast : v <= t.atMost);
 /**
- * The readings that can settle a promise about a number: one a month, for months from the one it was
- * made in. Where a month has several, the newest speaks for it. Estimates are kept apart: only a
+ * The readings that can settle a promise about a number, for months from the one it was made in, oldest first.
+ * Where a month has several, the newest speaks for it. The exception is a promise to reach a level "by" a date:
+ * it is kept the day the level is reached, so there every reading counts. Estimates are kept apart: only a
  * reported figure settles anything.
  */
 function readings(s, p) {
-  if (!s) return { reported: [], guessed: [] };
-  const byMonth = new Map();
   // A promise for a year is settled by financial years. The latest twelve months to some other month overlap one, and settle nothing.
-  const pts = s.every === 'year' ? yearEnds(s).full : s.points;
-  for (const x of [...pts].sort((a, b) => a.period.localeCompare(b.period))) byMonth.set(monthOf(x.period), x);
-  const all = [...byMonth].filter(([month]) => month >= monthOf(p.said)).map(([month, x]) => ({ ...x, month }));
-  return { reported: all.filter((x) => x.basis !== 'estimate'), guessed: all.filter((x) => x.basis === 'estimate') };
+  const pts = (s.every === 'year' ? yearEnds(s).full : s.points).map((x) => ({ ...x, month: monthOf(x.period) })).filter((x) => x.month >= monthOf(p.said)).sort((a, b) => a.period.localeCompare(b.period));
+  const speak = (xs) => (p.test.when === 'by' ? xs : [...new Map(xs.map((x) => [x.month, x])).values()]);
+  return { reported: speak(pts.filter((x) => x.basis !== 'estimate')), guessed: speak(pts.filter((x) => x.basis === 'estimate')) };
 }
+/** The month this many months before. */
+const before = (month, n) => { const k = Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1 - n; return `${Math.floor(k / 12)}-${String((k % 12) + 1).padStart(2, '0')}`; };
+const lastDay = (period) => period.length === 10 && Number(period.slice(8)) === new Date(Number(period.slice(0, 4)), Number(period.slice(5, 7)), 0).getDate();
 
 /**
  * What the numbers table says about a promise about a number, or null when it cannot say yet.
  *
  * It looks at every reported reading since the promise was made, not only the one for the date.
  * A level reached after the first date is "kept, but late" from the month it was reached. A promise to
- * reach a level "by" a date (test.when = "by") is kept as soon as any reading up to that date reaches it;
- * otherwise the reading for the date itself decides.
+ * reach a level "by" a date (test.when = "by") is kept as soon as any reading up to that date reaches it.
+ *
+ * A figure that is not in the table is never taken as a figure that fell short. So "not kept" and "late" are
+ * only said when the reading for the date is there, and, for a promise to get there "by" a date, when the
+ * reading for every period up to it is.
  */
 function byNumber(p, figures, out, now) {
   const s = p.test ? series(figures, p.test.measure) : null;
@@ -66,41 +70,75 @@ function byNumber(p, figures, out, now) {
   const { reported, guessed } = readings(s, p);
   const due = dueNow(p);
   const t = p.test;
+  const by = t.when === 'by';
   // Each reading set against the level, with enough digits to tell the two apart when they are close.
   const pair = (x) => apart(x.value, levelOf(t), s.unit);
-  const read = (x) => ({ value: pair(x)[0], result: `promised: ${levelWords(t, s, pair(x)[1])}`, source: x.source, basis: 'reported' });
-  const promised = (x) => `The promise was ${levelWords(t, s, pair(x)[1])} ${t.when === 'by' ? `by ${MON(p.by)}` : `for ${spell({ period: p.by }, s)}`}.`;
+  const promised = (x) => `The promise was ${levelWords(t, s, pair(x)[1])} ${by ? `by ${MON(p.by)}` : `for ${spell({ period: p.by }, s)}`}.`;
   const came = (x) => (s.every === 'point' ? `On ${periodName(x.period, 'point')} it stood at ${pair(x)[0]}.` : `${cap(spell(x, s))} came to ${pair(x)[0]}.`);
   const said = (x) => `${promised(x)} ${came(x)}`;
-  const first = reported.find((x) => x.month === p.by);
+  const read = (x) => ({ value: pair(x)[0], result: `promised: ${levelWords(t, s, pair(x)[1])}`, source: x.source, basis: 'reported', fact: said(x) });
+  const got = (x) => `${pair(x)[0]} ${s.every === 'point' ? `by ${periodName(x.period, 'point')}` : `in ${spell(x, s)}`}`;
+  // A level can be read on any day. Until the month it was promised for is over, a reading inside that month is not yet the one for the date.
+  const inMonth = (month) => reported.filter((x) => x.month === month).at(-1) || null;
+  const isFinal = (x) => s.every !== 'point' || x.month < now || lastDay(x.period);
+  const forDate = (month) => { const x = inMonth(month); return x && isFinal(x) ? x : null; };
+  const first = forDate(p.by);
   // A period that ended in the very month the promise was made was all but over by then, so it cannot count as reaching it early.
   const since = monthOf(p.said);
-  const early = t.when === 'by' ? reported.find((x) => x.month > since && x.month < p.by && met(t, x.value)) : null;
-  if (early) return out('kept', `${said(early)} That was ${count(monthsApart(early.month, p.by), 'month')} ahead of the date.`, read(early));
+  const early = by ? reported.find((x) => x.month > since && x.month <= p.by && met(t, x.value)) : null;
+  if (early) return out('kept', `${said(early)}${early.month < p.by ? ` That was ${count(monthsApart(early.month, p.by), 'month')} ahead of the date.` : ''}`, read(early));
   if (first && met(t, first.value)) return out('kept', said(first), read(first));
+
+  // What is not in the table, and could have been the reading that reached it: the one for the date itself, and for "by" every one up to it.
+  const holes = (to) => {
+    const none = first ? [] : [p.by]; // whatever else is there, without this one nobody can say it fell short
+    if (!by) return none;
+    if (!EVERY[s.every]) return forDate(to) || none.includes(to) ? none : [...none, to];
+    for (let m = to; m > since; m = before(m, EVERY[s.every])) if (!inMonth(m) && !none.includes(m)) none.push(m);
+    return none.sort();
+  };
+  const unsaid = (xs) => {
+    const names = xs.length > 3 ? `${word(xs.length)} of the periods up to then` : joinAnd(xs.map((m) => spell({ period: m }, s)));
+    return `The reported ${xs.length === 1 ? `figure for ${names} is` : `figures for ${names} are`} not in the numbers table, so it cannot be said whether it got there in time.`;
+  };
+  const lacking = holes(p.by);
+  const missing = unsaid(lacking);
+  const short = first && !lacking.length; // the date came, and it is known to have fallen short
+
   const after = reported.find((x) => x.month > p.by && met(t, x.value));
-  // "Late" is only said when the reading for the first date is in the table and fell short. Without it, a level reached later may have been reached in time.
-  if (after && first) return out('late', `${said(first)} It got there ${s.every === 'point' ? `by ${periodName(after.period, 'point')}` : `in ${spell(after, s)}`}, at ${pair(after)[0]}: ${count(monthsApart(p.by, after.month), 'month')} after the date first given.`, read(after));
-  const last = due !== p.by ? reported.find((x) => x.month === due) : null;
-  if (!first && !last) {
-    // Nothing reported settles it yet. Say what is known all the same: a level reached later, an estimate, or a level already reached before the date.
-    const guess = guessed.find((x) => x.month === p.by);
+  if (after && short) return out('late', `${said(first)} It got there ${s.every === 'point' ? `by ${periodName(after.period, 'point')}` : `in ${spell(after, s)}`}, at ${pair(after)[0]}: ${count(monthsApart(p.by, after.month), 'month')} after the date first given.`, read(after));
+  const last = due !== p.by ? forDate(due) : null;
+  const pushed = due !== p.by ? ` It was then pushed back to ${MON(due)}.${p.moved.at(-1).why ? ` ${p.moved.at(-1).why.replace(/\.?$/, '.')}` : ''}` : '';
+  if (after && due !== p.by) {
+    // It got there after the first date, but the figure for that date is missing. They moved the date, so it stands as pushed back. It is not called late, and never "not kept".
+    return out('moved', `${promised(after)}${pushed} It had reached ${got(after)}. ${missing}`, { ...read(after), reached: true, result: `reached by ${MON(after.month)}; first date not known`, brief: `was pushed back to ${MON(due)}, and had reached ${pair(after)[0]} by ${MON(after.month)}` });
+  }
+  if (!short && !last) {
+    // Nothing reported settles it yet. Say what is known all the same: a level reached later, a figure for the date itself, an estimate, or a level already reached before the date.
+    const partial = inMonth(p.by);
+    const guess = guessed.filter((x) => x.month === p.by).at(-1);
     const sofar = reported.filter((x) => x.month > since && x.month < p.by && met(t, x.value)).at(-1);
-    const missing = `The reported figure for ${spell({ period: p.by }, s)} is not in the numbers table, so it cannot be said whether that was in time.`;
-    const hint = after ? `It had reached ${pair(after)[0]} ${s.every === 'point' ? `by ${periodName(after.period, 'point')}` : `in ${spell(after, s)}`}. ${missing}${guess ? ` The figure there for it is an estimate, which settles nothing.` : ''}`
-      : guess ? `An estimate of ${withUnit(guess.value, s.unit)} for ${spell(guess, s)} is in the numbers table. The reported figure will settle this, not the estimate.` : sofar ? `It was already at ${pair(sofar)[0]} ${s.every === 'point' ? `on ${periodName(sofar.period, 'point')}` : `in ${spell(sofar, s)}`}. The reading for ${spell({ period: p.by }, s)} settles it.` : '';
+    const hint = after ? `It had reached ${got(after)}. ${missing}${guess ? ` The figure there for it is an estimate, which settles nothing.` : ''}`
+      : first ? `${came(first)} ${missing}`
+        : partial ? `${came(partial)} ${MON(p.by)} is not over yet, so that does not settle it.`
+          : guess ? `An estimate of ${withUnit(guess.value, s.unit)} for ${spell(guess, s)} is in the numbers table. The reported figure will settle this, not the estimate.`
+            : sofar ? `It was already at ${pair(sofar)[0]} ${s.every === 'point' ? `on ${periodName(sofar.period, 'point')}` : `in ${spell(sofar, s)}`}. The reading for ${spell({ period: p.by }, s)} settles it.` : '';
     return hint ? { waitingOn: hint } : null;
   }
   // The first date was missed. A later date may still be open; if that has passed too, it is not kept.
-  if (first && due !== p.by && !last) {
+  if (short && due !== p.by && !last) {
     // The later date can pass as well, with no figure for it. Then the board says so, and asks for the figure, and does not go on calling it "now by" a date that has gone.
     const over = monthsApart(due, now);
-    const why = p.moved.at(-1).why ? ` ${p.moved.at(-1).why.replace(/\.?$/, '.')}` : '';
     return over > 0
-      ? out('moved', `${said(first)} It was then pushed back to ${MON(due)}.${why} That date passed ${count(over, 'month')} ago, and its figure is not in the numbers table.`, { ...read(first), result: `was by ${MON(due)}, no figure yet`, brief: `was pushed back to ${MON(due)}, with no figure yet`, overdue: over > GRACE ? over : 0 })
-      : out('moved', `${said(first)} It was then pushed back to ${MON(due)}.${why}`, { ...read(first), result: `now by ${MON(due)}` });
+      ? out('moved', `${said(first)}${pushed} That date passed ${count(over, 'month')} ago, and its figure is not in the numbers table.`, { ...read(first), result: `was by ${MON(due)}, no figure yet`, brief: `was pushed back to ${MON(due)}, with no figure yet`, overdue: over > GRACE ? over : 0 })
+      : out('moved', `${said(first)}${pushed}`, { ...read(first), result: `now by ${MON(due)}` });
   }
-  return out('missed', first && last ? `${said(first)} For ${spell(last, s)}, the later date, it came to ${pair(last)[0]}.` : said(last || first), read(last || first));
+  if (!last) return out('missed', said(first), read(first));
+  // The later date came too, and it fell short then. That is only "not kept" when nothing is missing that could have got there before.
+  const at = `For ${spell(last, s)}, the later date, it came to ${pair(last)[0]}.`;
+  const unknown = by ? holes(due) : lacking;
+  if (unknown.length) return out('moved', `${promised(last)}${pushed} ${at} ${unsaid(unknown)}`, { ...read(last), result: `short by ${MON(due)}; an earlier figure is missing`, brief: `was pushed back to ${MON(due)}, and had come to ${pair(last)[0]} by then, short of what was promised` });
+  return out('missed', `${said(first)} ${at}`, read(last));
 }
 
 /**
@@ -115,29 +153,37 @@ export function judge(p, figures, today = new Date()) {
   const o = p.outcome;
   const out = (state, text, more = {}) => ({ id: p.id, state, name: PROMISE_STATES[state].name, due, text, value: '', result: '', source: [], basis: 'reported', overdue: 0, ...more });
   const number = byNumber(p, figures, out, now);
-  if (number && number.state) return number;
+  // What they gave up, or put off, stands as that whatever the figure came to. Unless the figure got there all the same, or it had already fallen short on its date when they said so.
+  const gave = o && ['dropped', 'putoff'].includes(o.happened) ? o : null;
+  const gaveUp = !gave ? '' : `${gave.happened === 'dropped' ? `They gave it up in ${MON(gave.on)}` : `In ${MON(gave.on)} they put it off and gave no new date`}: ${gave.result}.${gave.note ? ` ${gave.note}` : ''}`;
+  if (number && number.state) {
+    const stands = gave && !number.reached && !['kept', 'late'].includes(number.state) && !(number.state === 'missed' && monthsApart(due, monthOf(gave.on)) > 0);
+    if (!stands) return gave ? { ...number, text: `${number.text} ${gaveUp}` } : number;
+  }
+  const figure = number ? ` ${number.fact || number.waitingOn}` : '';
   // A promise about a number is settled by the number. A result recorded in words does not stand in for a figure that is not there yet.
   const worded = p.test && o && ['done', 'missed'].includes(o.happened);
   const also = `${number && number.waitingOn ? ` ${number.waitingOn}` : ''}${worded ? ` A result was recorded in words in ${MON(o.on)} ("${o.result}"), but a promise about a number is settled by the reported figure, and that is not in the numbers table.` : ''}`;
-  if (o?.happened === 'dropped') return out('dropped', `They gave it up in ${MON(o.on)}: ${o.result}.${o.note ? ` ${o.note}` : ''}`, { result: o.result, source: o.source });
-  if (o?.happened === 'putoff') return out('moved', `First promised for ${MON(p.by)}. In ${MON(o.on)} they put it off and gave no new date: ${o.result}.${o.note ? ` ${o.note}` : ''}`, { result: 'put off, no new date', brief: 'was put off, with no new date', source: o.source });
+  if (o?.happened === 'dropped') return out('dropped', `${gaveUp}${figure}`, { result: o.result, source: o.source });
+  if (o?.happened === 'putoff') return out('moved', `First promised for ${MON(p.by)}. ${gaveUp}${figure}`, { result: 'put off, no new date', brief: 'was put off, with no new date', source: o.source, putOff: true });
   if (o?.happened === 'done' && !worded) {
     const months = monthsApart(p.by, monthOf(o.on));
     return out(months > 0 ? 'late' : 'kept', `Done in ${MON(o.on)}${months > 0 ? `, ${count(months, 'month')} after the date first given` : ''}: ${o.result}.${o.note ? ` ${o.note}` : ''}${also}`, { result: o.result, source: o.source });
   }
   if (o?.happened === 'missed' && !worded) return out('missed', `It was due by ${MON(due)}: ${o.result}.${o.note ? ` ${o.note}` : ''}${also}`, { result: o.result, source: o.source });
   const over = monthsApart(due, now);
+  const silence = p.test ? 'the numbers table does not settle it yet' : 'nothing has been recorded about what happened';
   // A promise that was pushed back stays "pushed back" when its new date passes too. By the date first given it was not kept on time, whatever happens next.
   if (p.moved.length) {
     const m = p.moved.at(-1);
     const times = p.moved.length > 1 ? ` It has been pushed back ${p.moved.length === 2 ? 'twice' : `${word(p.moved.length)} times`}.` : '';
-    const failed = [...p.moved].reverse().find((x) => x.failed);
-    const why = `${failed ? ` The date before came and went first: ${failed.failed}.` : ''}${m.why ? ` ${m.why.replace(/\.?$/, '.')}` : ''}`;
-    if (over > GRACE) return out('moved', `First promised for ${MON(p.by)}, then pushed back to ${MON(due)}.${times}${why} That date has passed too, ${count(over, 'month')} ago, and nothing has been recorded about what happened.${also}`, { result: `was by ${MON(due)}, no word since`, brief: `was pushed back to ${MON(due)}, with no word since`, source: m.source, overdue: over });
+    const failed = p.moved.map((x, i) => ({ ...x, stood: i ? p.moved[i - 1].to : p.by })).filter((x) => x.failed).at(-1); // the date it stood at when that was said
+    const why = `${failed ? ` ${MON(failed.stood)} came and went first: ${failed.failed}.` : ''}${m.why ? ` ${m.why.replace(/\.?$/, '.')}` : ''}`;
+    if (over > GRACE) return out('moved', `First promised for ${MON(p.by)}, then pushed back to ${MON(due)}.${times}${why} That date has passed too, ${count(over, 'month')} ago, and ${silence}.${also}`, { result: `was by ${MON(due)}, no word since`, brief: `was pushed back to ${MON(due)}, with no word since`, source: m.source, overdue: over });
     if (over > 0) return out('moved', `First promised for ${MON(p.by)}, then pushed back to ${MON(due)}.${times}${why} That date passed ${count(over, 'month')} ago. What happened may not be out yet.${also}`, { result: `was by ${MON(due)}, just passed`, brief: `was pushed back to ${MON(due)}, which has just passed`, source: m.source });
     return out('moved', `First promised for ${MON(p.by)}, now for ${MON(due)}.${times}${why}${also}`, { result: `now by ${MON(due)}`, source: m.source });
   }
-  if (over > GRACE) return out('silent', `It was due by ${MON(due)}, ${count(over, 'month')} ago, and nothing has been recorded about what happened.${also}`, { result: `due ${count(over, 'month')} ago`, overdue: over });
+  if (over > GRACE) return out('silent', `It was due by ${MON(due)}, ${count(over, 'month')} ago, and ${silence}.${also}`, { result: `due ${count(over, 'month')} ago`, overdue: over });
   if (over > 0) return out('due', `It fell due in ${MON(due)}. What happened may not be out yet.${also}`, { result: `${count(over, 'month')} ago` });
   return out('waiting', over === 0 ? `It is due this month.${also}` : `It is due by ${MON(due)}, in ${count(-over, 'month')}.${also}`, { result: over === 0 ? 'due this month' : `${count(-over, 'month')} to go` });
 }
@@ -206,7 +252,7 @@ export function planPromises(input, board, opts = {}) {
     if (said && monthsApart(monthOf(p.said), monthOf(said)) < 0) errors.push(`${where}: "said" is ${said}, before the promise itself was made (${p.said}). Give the day they gave the new date.`);
     if (said && monthsApart(monthOf(said), x.to) < 0) errors.push(`${where}: the new date (${x.to}) is before the day it was given (${said}).`);
     if (p.test) { const why = offRhythm(series(figures, p.test.measure), x.to); if (why) errors.push(`${where}: ${why}`); }
-    const why = text(x.why, where, 'why', 10, PROMISE_LIMITS.why, false);
+    const why = own(text(x.why, where, 'why', 10, PROMISE_LIMITS.why, false), where, 'why', true);
     const source = cited(x, where, 'where they gave the new date');
     if (errors.length > before) return;
     p.log.push({ at, what: 'moved', from: dueNow(p), to: x.to });
@@ -224,7 +270,7 @@ export function planPromises(input, board, opts = {}) {
     const source = cited(x, where, 'that says what happened');
     if (on && monthsApart(monthOf(p.said), monthOf(on)) < 0) errors.push(`${where}: "on" is ${on}, before it was even promised (${p.said}).`);
     if (x.happened === 'missed' && monthsApart(dueNow(p), now) <= 0) errors.push(`${where}: "${p.label}" is due by the end of ${MON(dueNow(p))}, which has not passed. If they gave a new date, record it under "moved". If they put it off without one, use "putoff". If they gave it up, use "dropped".`);
-    if (on && source.length && source.every((id) => dateOf.get(id)) && source.every((id) => dateOf.get(id).slice(0, 7) < on.slice(0, 7))) warnings.push(`${where}: this is said to have happened in ${MON(on)}, but the document cited is dated ${source.map((id) => dateOf.get(id)).sort().at(-1)}, before that. Cite the document that reports it.`);
+    if (on && source.length && source.every((id) => dateOf.get(id)) && source.every((id) => { const d = dateOf.get(id).slice(0, 7); return d < on.slice(0, d.length); })) warnings.push(`${where}: this is said to have happened in ${MON(on)}, but the document cited is dated ${source.map((id) => dateOf.get(id)).sort().at(-1)}, before that. Cite the document that reports it.`);
     // The numbers table has the last word on a promise about a number, at every date and not only the latest.
     const byWords = p.test && ['done', 'missed'].includes(x.happened);
     const settled = byWords ? byNumber(p, figures, (state, text) => ({ state, text }), now) : null;
@@ -239,12 +285,13 @@ export function planPromises(input, board, opts = {}) {
 
   const added = [];
   const touched = new Set();
+  const going = new Set(list(d.remove).map((x) => (typeof x === 'string' ? x : x?.id))); // taken off in this same go, so the right one can take its place
   for (const [i, x] of list(d.add).entries()) {
     const where = `add[${i}]${x && str(x.label) ? ` "${str(x.label)}"` : ''}`;
     if (!x || typeof x !== 'object') { errors.push(`${where}: must be an object.`); continue; }
     const before = errors.length;
-    const label = text(x.label, where, 'label', 3, PROMISE_LIMITS.label);
-    const what = text(x.what, where, 'what', 15, PROMISE_LIMITS.what);
+    const label = own(text(x.label, where, 'label', 3, PROMISE_LIMITS.label), where, 'label', true);
+    const what = own(text(x.what, where, 'what', 15, PROMISE_LIMITS.what), where, 'what', true);
     const who = text(x.who, where, 'who', 2, PROMISE_LIMITS.who, false);
     const quote = str(x.quote);
     if (quote.length > PROMISE_LIMITS.quote) errors.push(`${where}: "quote" is ${quote.length} characters; keep it to ${PROMISE_LIMITS.quote} or fewer.`);
@@ -264,7 +311,7 @@ export function planPromises(input, board, opts = {}) {
       if (why) errors.push(`${where}: ${why}`);
       test = { measure: str(t.measure), ...(given(t.atLeast) ? { atLeast: t.atLeast } : { atMost: t.atMost }), ...(t.when === 'by' ? { when: 'by' } : {}) };
     }
-    if (next.some((p) => !p.off && p.label.toLowerCase() === label.toLowerCase() && p.by === x.by)) errors.push(`${where}: this is already recorded. Give what happened under "results", or a new date under "moved".`);
+    if (next.some((p) => !p.off && !going.has(p.id) && p.label.toLowerCase() === label.toLowerCase() && p.by === x.by)) errors.push(`${where}: this is already recorded. Give what happened under "results", or a new date under "moved".`);
     if (errors.length > before) continue;
     const p = { id: nextId(next, 'p'), label, what, who, quote, said, by: x.by, source, test, moved: [], outcome: null, off: false, at, log: [{ at, what: 'recorded', by: x.by }] };
     for (const [j, m] of list(x.moved).entries()) pushBack(p, m, `${where} moved[${j}]`);
@@ -282,6 +329,7 @@ export function planPromises(input, board, opts = {}) {
     if (!p) continue;
     const why = str(x?.why);
     if (why.length < 10 || why.length > PROMISE_LIMITS.why) { errors.push(`remove[${i}]: say "why" in a plain sentence (10 to ${PROMISE_LIMITS.why} characters). A promise is only taken off when it was recorded by mistake. One that was not kept stays on the record.`); continue; }
+    own(why, `remove[${i}]`, 'why', true);
     const stood = judge(p, figures, today);
     if (!['kept', 'waiting'].includes(stood.state)) warnings.push(`remove[${i}]: "${p.label}" stood as "${stood.name.toLowerCase()}". A promise is taken off only when it was recorded by mistake: one that was not kept stays on the record. The board will say that one was taken off, and why.`);
     p.off = true;
@@ -297,11 +345,11 @@ export function planPromises(input, board, opts = {}) {
 export function promiseMoves(before, after, figuresBefore, figuresAfter, today = new Date()) {
   const was = new Map(list(before).filter((p) => !p.off).map((p) => [p.id, judge(p, figuresBefore, today)]));
   return list(after).filter((p) => !p.off && was.has(p.id)).map((p) => ({ p, now: judge(p, figuresAfter, today), was: was.get(p.id) }))
-    .filter((x) => x.now.state !== x.was.state || (x.now.state === 'moved' && x.now.due !== x.was.due))
-    .map(({ p, now, was: w }) => ({ id: p.id, label: p.label, was: w.state, now: now.state, text: now.text }));
+    .filter((x) => x.now.state !== x.was.state || (x.now.state === 'moved' && (x.now.due !== x.was.due || !!x.now.putOff !== !!x.was.putOff)))
+    .map(({ p, now, was: w }) => ({ id: p.id, label: p.label, was: w.state, now: now.state, text: now.text, ...(w.state !== now.state ? {} : { again: now.putOff ? 'was put off, with no new date' : w.putOff ? 'has a date again' : 'was pushed back again' }) }));
 }
 /** One promise that moved, in a sentence. */
-export const promiseMoved = (m) => `The promise "${m.label}" ${m.was === m.now ? 'was pushed back again' : `went from ${PROMISE_STATES[m.was].name.toLowerCase()} to ${PROMISE_STATES[m.now].name.toLowerCase()}`}. ${m.text}`;
+export const promiseMoved = (m) => `The promise "${m.label}" ${m.was === m.now ? m.again || 'was pushed back again' : `went from ${PROMISE_STATES[m.was].name.toLowerCase()} to ${PROMISE_STATES[m.now].name.toLowerCase()}`}. ${m.text}`;
 
 /** Promises taken off the record, each with the reason given and how it stood then. The board says they were taken off: a record that only loses its misses would flatter. */
 export const removedPromises = (board) => list(board.promises).filter((p) => p.off).map((p) => { const l = [...list(p.log)].reverse().find((x) => x.what === 'removed') || {}; return { id: p.id, label: p.label, why: str(l.why), stood: l.stood || '' }; });

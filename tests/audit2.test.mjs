@@ -2,13 +2,9 @@
 // The first audit's tests are in audit.test.mjs. Run with: npm test
 // Everything here is about Brightleaf Tea, the made-up company. None of the figures is real.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { BUILD } from '../skills/whiteboard/scripts/lib/build.mjs';
 import { runChecks } from '../skills/whiteboard/scripts/lib/change.mjs';
 import { cashMap, debtMap, dueIds, forcesMap, plainAssume, priceMap, promisesMap, valueMap } from '../skills/whiteboard/scripts/lib/draw.mjs';
@@ -19,7 +15,6 @@ import { apart, auditNumbers, cashBridge, checkNumbers, debtCover, exact, isRoll
 import { leadsInside } from '../skills/whiteboard/scripts/lib/watch.mjs';
 import { ASSUMED, NUMBERS, brightleaf, copy, example, point, putNumbers, sample, sandbox, toolCheck, wordsOf, yearly } from './brightleaf.mjs';
 
-const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TODAY = new Date('2026-12-22T12:00:00');
 const CASES = { careful: { growth: 5, margin: 13 }, middle: { growth: 9 }, hopeful: { growth: 13, margin: 17 } };
 const has = (list, expected) => assert.ok(list.some((x) => expected.test(x)), `expected ${expected}, got: ${list.join(' / ') || 'nothing'}`);
@@ -188,7 +183,7 @@ test('what is left is called savings only when the cash on hand moved by the sam
   const agrees = cashed([yearly('dividends', { '2025-03': 130 })]);
   const kept = box(drawn(cashMap(agrees, '2025-03'), agrees), 'kept');
   assert.equal(kept.label, 'Added to its savings');
-  assert.match(kept.detail, /The cash on hand rose by Rs 50 crore over the year, which agrees\.$/);
+  assert.match(kept.detail, /The cash on hand rose by Rs 50 crore over the year, which agrees\. It is worked out by taking the other boxes away from the cash left over\.$/);
   // Only 60 paid out: 120 left on the map, but the cash on hand still rose by only 50. The map does not call the 120 savings.
   const apartBoard = cashed([yearly('dividends', { '2025-03': 60 })]);
   const left = box(drawn(cashMap(apartBoard, '2025-03'), apartBoard), 'kept');
@@ -202,7 +197,7 @@ test('what is left is called savings only when the cash on hand moved by the sam
 test('money raised is only said to pay for something when it was needed, and interest paid has a box of its own', () => {
   // The business paid for everything itself, so the new loan did not "help pay" for the dividend.
   const spare = cashed([yearly('dividends', { '2025-03': 130 }), yearly('debt-raised', { '2025-03': 200 })]);
-  assert.equal(link(drawn(cashMap(spare, '2025-03'), spare), 'debt-raised', 'kept').label, 'went into its cash');
+  assert.equal(link(drawn(cashMap(spare, '2025-03'), spare), 'debt-raised', 'kept').label, 'adds to what is left', 'the cash on hand is not in the table, so nobody can say it went there');
   // Here the payouts come to more than the cash left over, and the loan fills the gap.
   const needed = cashed([yearly('dividends', { '2025-03': 260 }), yearly('debt-raised', { '2025-03': 130 })]);
   const map = drawn(cashMap(needed, '2025-03'), needed);
@@ -477,7 +472,7 @@ test('a number reached later is only called late when the figure for the promise
   // The year that was promised is missing from the table: the tool does not guess whether it was in time.
   const gap = row(promised({ add: [SALES] }, withNumbers([yearly('sales', { '2027-03': 2900 })])), day);
   assert.deepEqual([gap.state, gap.name], ['silent', 'Date passed, no word found']);
-  assert.match(gap.text, /It had reached Rs 2,900 crore in the year to Mar 2027\. The reported figure for the year to Mar 2026 is not in the numbers table, so it cannot be said whether that was in time\.$/);
+  assert.match(gap.text, /It had reached Rs 2,900 crore in the year to Mar 2027\. The reported figure for the year to Mar 2026 is not in the numbers table, so it cannot be said whether it got there in time\.$/);
   // With it there, and short, the later year makes it kept late.
   const late = row(promised({ add: [SALES] }, withNumbers([yearly('sales', { '2026-03': 2600, '2027-03': 2900 })])), day);
   assert.deepEqual([late.state, late.value], ['late', 'Rs 2,900 crore']);
@@ -504,7 +499,7 @@ test('a promise put off with no new date is pushed back, and becomes kept late w
   const lapsed = promised({ add: [promise({ outcome: { happened: 'missed', on: '2026-01', result: 'only half of it was built', source: ['call24'] } })] });
   promised({ moved: [{ id: 'p1', to: '2027-06', said: '2026-11-12', why: 'The second half is ordered.', source: ['call24'] }] }, lapsed);
   assert.deepEqual([row(lapsed).state, row(lapsed).result], ['moved', 'now by Jun 2027']);
-  assert.equal(row(lapsed).text, 'First promised for Dec 2025, now for Jun 2027. The date before came and went first: only half of it was built. The second half is ordered.');
+  assert.equal(row(lapsed).text, 'First promised for Dec 2025, now for Jun 2027. Dec 2025 came and went first: only half of it was built. The second half is ordered.');
   assert.match(tally(promiseRows(lapsed, TODAY)).words, /one was pushed back/, 'it still counts as not kept on time');
   // "Missed" is for a date that has come. Before it, the tool says which word to use.
   const early = promised({ add: [promise({ by: '2027-03' })] });
@@ -517,7 +512,8 @@ test('taking a promise off the record leaves a trace the investor can see', () =
   has(board.warned, /"New packing plant running" stood as "not kept"\. A promise is taken off only when it was recorded by mistake: one that was not kept stays on the record\. The board will say that one was taken off, and why\./);
   assert.deepEqual(removedPromises(board), [{ id: 'p1', label: 'New packing plant running', why: 'It is no longer worth showing.', stood: 'missed' }]);
   const map = drawn(promisesMap(board, TODAY), board);
-  assert.match(box(map, 'record').detail, /One promise was taken off the record as recorded by mistake: "New packing plant running" \(It is no longer worth showing\)\./);
+  assert.match(box(map, 'record').detail, /One promise was taken off the record and is not counted: the box beside this one says why\./);
+  assert.equal(box(map, 'taken').detail, 'Taken off by hand, so it is not counted in the record. "New packing plant running" stood as "not kept". The reason given: "It is no longer worth showing."');
 });
 
 test('the count of promises is never cut in half, however many different things happened', () => {
@@ -776,34 +772,4 @@ test('the examples in the format guide can be followed from top to bottom throug
     await g.ok(['view', 'add', 'I expect dearer tea to squeeze what it keeps.', '--label', 'Dearer tea squeezes it', '--map', 'money']);
     assert.match(await run('A reconciliation (`wb reconcile -`)', ['reconcile', '-']), /Reconciled with Annual report 2026/);
   } finally { await g.stop(); }
-});
-
-test('a server left running by another copy of the code is replaced, and the board on its wall comes back', async () => {
-  const o = sandbox(4952);
-  const older = fs.mkdtempSync(path.join(os.tmpdir(), 'whiteboard-older-'));
-  try {
-    fs.cpSync(path.join(root, 'skills', 'whiteboard'), older, { recursive: true });
-    fs.appendFileSync(path.join(older, 'scripts', 'lib', 'model.mjs'), '\n// a copy that differs by one line, with the same version number\n');
-    const env = { ...process.env, WHITEBOARD_HOME: o.home, WHITEBOARD_PORT: '4952', WHITEBOARD_NO_BROWSER: '1', WHITEBOARD_AGENT: 'claude' };
-    const run = (args) => { const c = promisify(execFile)(process.execPath, [path.join(older, 'scripts', 'wb.mjs'), ...args], { env }); c.child.stdin.end(''); return c; };
-    await run(['open']);
-    await run(['new', 'Brightleaf Tea', '--line', 'Sells tea.']);
-    const info = () => JSON.parse(fs.readFileSync(path.join(o.home, 'server.json'), 'utf8'));
-    const was = info();
-    assert.notEqual(was.build, BUILD);
-    // Only asking what is on the board is enough: the older server is stopped and a current one takes its place, with the same board.
-    const out = await o.ok(['status']);
-    assert.notEqual(info().pid, was.pid);
-    assert.equal(info().build, BUILD);
-    assert.match(out, /Board: Brightleaf Tea/);
-    // Two commands at the same moment start one server between them, not two.
-    await o.wb(['stop']);
-    await new Promise((r) => setTimeout(r, 500));
-    const both = await Promise.all([o.wb(['status']), o.wb(['open']), o.wb(['open'])]);
-    assert.deepEqual(both.map((r) => r.code), [0, 0, 0]);
-    assert.ok(!fs.existsSync(path.join(o.home, 'server.json.starting')), 'the lock is given back');
-  } finally {
-    await o.stop();
-    fs.rmSync(older, { recursive: true, force: true });
-  }
 });

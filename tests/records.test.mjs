@@ -395,7 +395,7 @@ test('promises go in through the command line, are judged there, and look at the
   saved.promises[0].by = '2024-12';
   fs.writeFileSync(file, JSON.stringify(saved));
   await ok(['load', board.id]);
-  assert.equal((await mapOf('promises')).nodes.find((n) => n.id === 'p1-now').kind, 'slipped');
+  assert.equal((await mapOf('promises')).nodes.find((n) => n.id === 'p1-now').kind, 'question');
   assert.ok((await state()).checks.issues.some((i) => i.level === 'promise' && i.node === 'p1'));
 });
 

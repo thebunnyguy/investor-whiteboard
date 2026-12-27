@@ -115,6 +115,14 @@ export const per = (x) => String(round(x, Math.abs(x) < 100 ? 1 : 0));
 export const pc = (x) => { const v = round(x, Math.abs(x) < 100 ? 1 : 0); return `${Math.abs(v) >= 1000 ? v.toLocaleString('en-US') : v}%`; };
 
 /** The month a date falls in, as YYYY-MM. */
+/** Whether a period is over on this day. A year to December is not over on 10 December, however soon its results are expected. */
+function ended(every, period, today) {
+  const day = `${monthOf(today)}-${String(today.getDate()).padStart(2, '0')}`;
+  if (period.length > 7) return period <= day;
+  if (every === 'point') return period <= day.slice(0, 7); // a level can be read on any day of the month
+  const [y, m] = period.split('-').map(Number);
+  return `${period}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}` <= day;
+}
 export const monthOf = (d) => (d instanceof Date ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` : str(d).slice(0, 7));
 /** A month (2026-03) or a day (2026-03-31) that exists: there is no 31 February. */
 export const isPeriod = (v) => { const t = str(v); if (!PERIOD.test(t)) return false; if (t.length === 7) return true; const [y, m, d] = t.split('-').map(Number); return d <= new Date(y, m, 0).getDate(); };
@@ -140,7 +148,7 @@ export const series = (figs, id) => list(figs).find((f) => f.id === id) || null;
 const inOrder = (s) => [...s.points].sort((a, b) => a.period.localeCompare(b.period));
 export const latest = (s) => (s && s.points.length ? inOrder(s).at(-1) : null);
 /** The reading for a month. Where a month has several (cash on the 5th and on the 31st), the newest speaks for it. */
-const pointAt = (s, period) => (s ? inOrder(s).filter((p) => p.period.slice(0, 7) === period.slice(0, 7)).at(-1) || null : null);
+export const pointAt = (s, period) => (s ? inOrder(s).filter((p) => p.period.slice(0, 7) === period.slice(0, 7)).at(-1) || null : null);
 /** The newest level on or before a date: the cash on hand when a year ended, say. */
 const levelAt = (s, period) => (s ? inOrder(s).filter((p) => p.period.slice(0, 7) <= period.slice(0, 7)).at(-1) || null : null);
 
@@ -189,7 +197,6 @@ export function checkNumbers(input, board, today = new Date()) {
   const moneyIds = Object.keys(KNOWN).filter((k) => KNOWN[k].kind === 'money');
   const kept = list(board.figures).find((f) => moneyIds.includes(f.id) && !drops.some((x) => x && x.id === f.id && !given(x.period)));
   let money = kept ? { unit: kept.unit, id: kept.id } : null;
-  const thisMonth = monthOf(today);
   if (!figs.length && !drops.length) errors.push('"figures" is empty. Give at least one series: { "id": "sales", "unit": "Rs crore", "every": "year", "points": [{ "period": "2026-03", "value": 3043, "source": ["ar26"] }] }.');
   const seen = new Set();
   for (const [i, f] of figs.entries()) {
@@ -220,7 +227,7 @@ export function checkNumbers(input, board, today = new Date()) {
       const pat = `${at} points[${j}]`;
       if (!p || typeof p !== 'object') { errors.push(`${pat}: must be an object.`); continue; }
       if (!isPeriod(p.period)) { errors.push(`${pat}: "period" must be the month the period ended, as YYYY-MM (or YYYY-MM-DD for a level on a date), and a day that exists. Got ${JSON.stringify(p.period)}.`); continue; }
-      if (p.period.slice(0, 7) > thisMonth) { errors.push(`${pat}: ${p.period} has not ended yet. A reading is for a period that is over: a forecast is not a reading.`); continue; }
+      if (!ended(every, p.period, today)) { errors.push(`${pat}: ${p.period} has not ended yet. A reading is for a period that is over: a forecast is not a reading.`); continue; }
       const key = every === 'point' ? p.period : p.period.slice(0, 7);
       if (periods.has(key)) errors.push(`${pat}: ${key} is given twice.`);
       periods.add(key);
@@ -258,14 +265,13 @@ export function checkNumbers(input, board, today = new Date()) {
  */
 export function auditNumbers(figures, today = new Date()) {
   const out = [];
-  const thisMonth = monthOf(today);
   const money = list(figures).filter((f) => KNOWN[f.id]?.kind === 'money');
   for (const f of money.slice(1)) if (f.unit !== money[0].unit) out.push(`"${f.id}" is in "${f.unit}" but "${money[0].id}" is in "${money[0].unit}". Every money figure must be in one unit: take the wrong one out with "drop" (numbers -) and put it in again.`);
   for (const f of list(figures)) for (const p of list(f.points)) {
     const rule = KNOWN[f.id] ? signRule(f.id) : null;
     if (rule && !rule.ok(p.value)) out.push(`In the numbers table, ${rule.say(p.value)} It is recorded for ${p.period}: put the right figure in with: numbers -`);
     if (!isPeriod(p.period)) out.push(`In the numbers table, "${f.id}" has a reading for "${p.period}", which is not a date that exists. Take it out with "drop" (numbers -).`);
-    else if (p.period.slice(0, 7) > thisMonth) out.push(`In the numbers table, "${f.id}" has a reading for ${p.period}, which has not ended yet. A forecast is not a reading: take it out with "drop" (numbers -).`);
+    else if (!ended(f.every, p.period, today)) out.push(`In the numbers table, "${f.id}" has a reading for ${p.period}, which has not ended yet. A forecast is not a reading: take it out with "drop" (numbers -).`);
   }
   return out;
 }
@@ -306,13 +312,22 @@ export function mergeNumbers(figures, input, now = new Date().toISOString()) {
 /**
  * How fast a yearly series has grown: over one year, three and five, where the readings exist. With neither
  * three nor five, over two years or four: leaving those out would hide what came before the latest year. The
- * record runs up to the newest reading that has an earlier one a whole number of years before it. So a
- * latest-twelve-months figure put in under another month does not wipe out the full years' record,
- * and every rate says which year it runs to.
+ * record runs up to the newest financial year that has an earlier one a whole number of years before it. Only
+ * when no two financial years can be compared does it go by the latest-twelve-months readings put in between.
  */
 export function pastGrowth(s) {
   if (!s || s.every !== 'year') return [];
-  const pts = inOrder(s);
+  const years = growthOver(s, yearEnds(s).full);
+  return years.length ? years : growthOver(s, inOrder(s));
+}
+/** How the newest twelve months, when they are not a financial year, compare with the same twelve months a year before. Null when there is nothing to compare. */
+export function latestTwelve(s) {
+  const end = latest(s);
+  if (!end || !isRolling(s, end.period)) return null;
+  const start = s.points.find((p) => monthsApart(p.period, end.period) === 12);
+  return start && start.value > 0 && end.value > 0 ? { to: end.period, rate: round((end.value / start.value - 1) * 100, 1) } : null;
+}
+function growthOver(s, pts) {
   for (let i = pts.length - 1; i >= 0; i--) {
     const end = pts[i];
     const over = (years) => {
@@ -441,18 +456,22 @@ export function cashBridge(figs, period) {
   // the size of the business: Rs 20 crore added and Rs 8 crore lost do not agree, however large the company.
   const slack = Math.max(0.05 * Math.max(Math.abs(kept ?? 0), Math.abs(moved ?? 0)), 0.005 * Math.abs(row.ops.value));
   const agrees = kept !== null && moved !== null && Math.abs(moved - kept) <= slack && (kept * moved >= 0 || Math.max(Math.abs(kept), Math.abs(moved)) <= slack);
-  // Payouts with no reading at all for this year. A zero is a reading; nothing is not.
-  const unrecorded = ['dividends', 'buybacks', 'debt-repaid', 'interest-paid', 'acquisitions'].filter((id) => !pointAt(series(figs, id), at) || wrong.includes(id));
+  // Payouts with no reading at all for this year. A zero is a reading; nothing is not, and one with the wrong sign is named apart. Interest is only
+  // missed where accounts show it apart from the cash the business produced, as Indian ones do: American ones have already taken it off.
+  const apartInterest = /^(rs|inr|₹)/i.test(unit);
+  const none = (id) => !pointAt(series(figs, id), at);
+  const unrecorded = ['dividends', 'buybacks', 'debt-repaid', 'interest-paid', 'acquisitions'].filter((id) => none(id) && (id !== 'interest-paid' || apartInterest));
+  const unraised = ['debt-raised', 'shares-issued'].filter(none);
   const missing = ['capex', 'dividends'].filter((id) => !pointAt(series(figs, id), at));
   const notes = [];
   const share = row.profit.value > 0 ? row.ops.value / row.profit.value : null;
   if (row.ops.value <= 0) notes.push('The business used up cash this year instead of producing it.');
   else if (share !== null && share < 0.7) notes.push(`Only ${Math.round(share * 100)} of every 100 of profit arrived as cash. The rest is still owed by customers, sitting in stock, or was never cash in the first place.`);
-  else if (share !== null && share > 1.3) notes.push('More cash came in than the profit shows. The usual reason is costs that are counted against profit but are not paid in cash that year, such as wear and tear on things bought earlier.');
+  else if (share !== null && share > 1.3) notes.push('More cash came in than the profit shows. The usual reasons are costs that are not paid in cash that year, such as wear and tear on things bought earlier or staff paid in shares, and customers who pay in advance.');
   if (left !== null && left < 0) notes.push('After what it spent on equipment and building products, the business had no cash left over: it needed outside money or its savings.');
   const paid = uses.filter((u) => ['dividends', 'buybacks'].includes(u.id)).reduce((t, u) => t + u.value, 0);
-  if (left !== null && left > 0 && paid > left) notes.push('It paid shareholders more than the cash it had left over. The difference came out of savings or new borrowing.');
-  return { errors, period: at, unit, ...row, gap, left, uses, raised, spent, got, kept, moved, agrees, unrecorded, unexplained: kept !== null && moved !== null ? moved - kept : null, missing, wrong, notes, sources: [...sources], guessed };
+  if (left !== null && left > 0 && paid > left) notes.push('It paid shareholders more than the cash it had left over. The difference came from its savings, new borrowing or new shares.');
+  return { errors, period: at, unit, ...row, gap, left, uses, raised, spent, got, kept, moved, agrees, unrecorded, unraised, unexplained: kept !== null && moved !== null ? moved - kept : null, missing, wrong, notes, sources: [...sources], guessed };
 }
 
 // ---- What today's price needs -----------------------------------------------------------
@@ -492,7 +511,9 @@ function priced(figs, unit) {
   const used = fromShares !== null ? [price, shares] : [mv];
   const value = fromShares !== null ? fromShares : mv.value;
   const warnings = mv && fromShares !== null && Math.abs(fromShares - mv.value) / mv.value > 0.03 ? [`"market-value" (${fmt(mv.value, unit)}) and price times shares (${fmt(fromShares, unit)}) differ by more than 3 in 100. The sums use price times shares. Check which is right.`] : [];
-  return { errors, warnings, value, price: price ? price.value : null, shares: shares ? shares.value : null, date: fromShares !== null ? price.period : mv.period, counted: fromShares !== null, basis: used.some((x) => x.basis === 'estimate') ? 'estimate' : 'reported', sources: [...new Set(used.flatMap((x) => x.source))] };
+  // Without a share count, a share price only belongs beside the price of the whole company when both are from the same day.
+  const quoted = price && (fromShares !== null || price.period === mv.period);
+  return { errors, warnings, noShares: !!price && !shares, value, price: quoted ? price.value : null, shares: shares ? shares.value : null, date: fromShares !== null ? price.period : mv.period, counted: fromShares !== null, basis: used.some((x) => x.basis === 'estimate') ? 'estimate' : 'reported', sources: [...new Set(used.flatMap((x) => x.source))] };
 }
 
 /**
@@ -548,9 +569,13 @@ const NUDGES = {
   business: [['return', 1, 'an owner needed'], ['margin', -2, 'it kept'], ['tax', 5, 'tax took'], ['invest', 10, 'it had to put in'], ['after', -1, 'growth afterwards was'], ['years', -3, 'the faster growth lasted']],
   lender: [['return', 1, 'an owner needed'], ['earns', -2, 'it earned'], ['after', -1, 'growth afterwards was'], ['years', -3, 'the faster growth lasted']]
 };
+/** Growth for ever must be at least one point below what an owner needs. Rounded, so 7.2 beside 8.2 is exactly one. */
+const tooClose = (after, needed) => round(needed - after, 6) < 1;
+/** A modest step is never more than a quarter of what is kept or earned. So a thin margin is tested as well, and not wiped out by the test. */
+const stepOf = (key, value, by) => (['margin', 'earns'].includes(key) ? Math.sign(by) * Math.min(Math.abs(by), Math.max(0.1, round(value / 4, 1))) : by);
 const nudged = (from, key, by) => {
-  const to = round(from[key] + by, 2); // 16.4 less 2 is 14.4, not 14.399999999999999
-  return to < ASSUME[key].min || to > ASSUME[key].max || (key === 'after' && to > from.return - 1) || (key === 'return' && from.after > to - 1) || (key === 'earns' && typeof from.after === 'number' && to <= from.after) ? null : to;
+  const to = round(from[key] + stepOf(key, from[key], by), 2); // 16.4 less 2 is 14.4, not 14.399999999999999
+  return to < ASSUME[key].min || to > ASSUME[key].max || (key === 'after' && tooClose(to, from.return)) || (key === 'return' && tooClose(from.after, to)) || (key === 'earns' && typeof from.after === 'number' && to <= from.after) ? null : to;
 };
 
 /** Finds where f crosses zero between lo and hi. Says so when it never does, instead of pinning the answer to an end. */
@@ -640,7 +665,7 @@ function startFrom(figs, assume) {
     else if (k === 'years' && !Number.isInteger(v)) errors.push(`"years" is ${v}; it must be a whole number of years.`);
   }
   if (given(assume?.growth) && (typeof assume.growth !== 'number' || assume.growth < ASSUME.growth.min || assume.growth > ASSUME.growth.max)) errors.push(`"growth" must be a number between ${ASSUME.growth.min} and ${ASSUME.growth.max}.`);
-  if (typeof assume?.return === 'number' && typeof assume?.after === 'number' && assume.after > assume.return - 1) errors.push(`"after" (${assume.after}) must be at least one point below "return" (${assume.return}). Nothing grows faster than owners need it to earn, for ever.`);
+  if (typeof assume?.return === 'number' && typeof assume?.after === 'number' && tooClose(assume.after, assume.return)) errors.push(`"after" (${assume.after}) must be at least one point below "return" (${assume.return}). Nothing grows faster than owners need it to earn, for ever.`);
   if (method === 'lender' && typeof assume?.after === 'number' && typeof assume?.earns === 'number' && assume.after >= assume.earns) errors.push(`"after" (${assume.after}) must be below "earns" (${assume.earns}). A lender cannot grow for ever faster than it earns without asking its owners for more money.`);
   const end = latest(base);
   const sources = new Set([...list(end.source), ...list(p.sources)]);
@@ -660,7 +685,9 @@ function startFrom(figs, assume) {
     const newest = latest(funds);
     if (funds && funds.unit !== unit) errors.push(`"book" is in "${funds.unit}" but "profit" is in "${unit}". Put them in the same unit.`);
     // The funds must be the ones that profit was made on: the balance sheet at the end of the same period, give or take a quarter.
-    book = funds ? inOrder(funds).filter((x) => Math.abs(monthsApart(x.period, end.period)) <= 3).at(-1) || null : null;
+    // The one on the very date wins; failing that the nearest, and of two as near, the one that had already been drawn up.
+    const off = (x) => monthsApart(end.period, x.period);
+    book = funds ? inOrder(funds).filter((x) => Math.abs(off(x)) <= 3).sort((x, y) => Math.abs(off(x)) - Math.abs(off(y)) || off(x) - off(y) || y.period.localeCompare(x.period))[0] || null : null;
     if (!newest || !(newest.value > 0)) errors.push('The numbers table needs "book" (shareholders\' funds) for a lender, above zero. What it earns on each 100 of its funds decides its profit in every case, so the sums cannot start without it.');
     else if (!book) errors.push(`"book" (shareholders' funds) is dated ${periodName(newest.period, 'point')}, but "profit" is for ${spell(end.period, spanOf(base, end.period))}. Give the funds as they stood at the end of that period, so that what it earns on them is like for like.`);
     else if (!(book.value > 0)) errors.push('"book" (shareholders\' funds) must be above zero for this way of working it out.');
@@ -692,6 +719,7 @@ export function priceNeeds(figs, assume) {
     needs[key] = r.value === undefined ? r : { value: round(r.value * 100, 1) };
     // "How long must the faster growth last" only means something when it is faster than what follows, and when lasting longer is worth more.
     if (a.growth <= a.after || value(a.growth, { years: 40 }) <= value(a.growth, { years: 1 })) needs.years = { none: 'worse' };
+    else if (value(a.growth, { years: 0 }) >= target) needs.years = { none: 'already' };
     else {
       let yrs = null;
       for (let n = 1; n <= 40; n++) if (value(a.growth, { years: n }) >= target) { yrs = n; break; }
@@ -727,11 +755,12 @@ export function priceNeeds(figs, assume) {
   const past = history ? inOrder(history).map((x) => x.value).sort((x, y) => x - y) : [];
   if (history) for (const x of history.points) for (const s of x.source) sources.add(s);
   return {
-    errors, warnings: p.warnings, method, unit, period: end.period, span: spanOf(base, end.period), priceDate: p.date, priceBasis: p.basis, counted: p.counted, price: p.price, shares: p.shares, marketValue: p.value,
+    errors, warnings: p.noShares ? [...p.warnings, 'The numbers table has a "price" (a share) but not "shares" (how many there are), so the sums use "market-value". Add "shares" and they can be checked one share at a time.'] : p.warnings, method, unit, period: end.period, span: spanOf(base, end.period), priceDate: p.date, priceBasis: p.basis, counted: p.counted, price: p.price, shares: p.shares, marketValue: p.value,
     cash: cash ? cash.value : null, debt: debt ? debt.value : null, target, base: end.value, drag,
     // An estimate anywhere under the price of the business makes that an estimate too.
     targetBasis: [p.basis, cash?.basis, debt?.basis].includes('estimate') ? 'estimate' : 'worked',
     // The growth it needs rests on the price, the cash and loans, and the year the sums start from. An estimate in any of them makes it one.
+    cashDate: cash ? cash.period : null, debtDate: debt ? debt.period : null,
     needBasis: [p.basis, method === 'business' ? cash?.basis : null, method === 'business' ? debt?.basis : null, end.basis, book?.basis].includes('estimate') ? 'estimate' : 'worked',
     // For a lender the sums start from what its funds make at the assumed rate, which is the reported profit only when that rate is today's.
     start: method === 'lender' ? { profit: end.value * (start.earnsToday ? assume.earns / start.earnsToday : 1), reported: end.value, funds: book.value, fundsDate: book.period } : null,
@@ -739,7 +768,7 @@ export function priceNeeds(figs, assume) {
       margin: op && sold.value ? round((op.value / sold.value) * 100, 1) : null, marginPeriod: sold ? sold.period : null, marginSpan: sold ? spanOf(base, sold.period) : null,
       earns: book && book.value > 0 ? round((end.value / book.value) * 100, 1) : null,
       growth: pastGrowth(base), noGrowth: noGrowthWhy(base), from,
-      multiple: profit && profit.value > 0 ? round(p.value / profit.value, 1) : null, profitPeriod: profit ? profit.period : null, profitSpan: profit ? spanOf(series(figs, 'profit'), profit.period) : null,
+      multiple: profit && profit.value > 0 ? round(p.value / profit.value, 1) : null, multipleBasis: [p.basis, profit?.basis].includes('estimate') ? 'estimate' : 'worked', profitPeriod: profit ? profit.period : null, profitSpan: profit ? spanOf(series(figs, 'profit'), profit.period) : null,
       past: past.length >= 3 ? { low: past[0], high: past.at(-1), middle: past.length % 2 ? past[(past.length - 1) / 2] : round((past[past.length / 2 - 1] + past[past.length / 2]) / 2, 1), years: past.length } : null
     },
     assume: { ...assume, method }, needs, sens, sources: [...sources]
@@ -806,7 +835,7 @@ export function valueCases(figs, assume, cases) {
       else if (k === 'years' && !Number.isInteger(v)) errors.push(`${key}: "years" is ${v}; it must be a whole number of years.`);
     }
     const all = { ...assume, ...set };
-    if (typeof all.after === 'number' && all.after > all.return - 1) errors.push(`${key}: "after" (${all.after}) must be at least one point below "return" (${all.return}). Nothing grows faster than owners need it to earn, for ever.`);
+    if (typeof all.after === 'number' && tooClose(all.after, all.return)) errors.push(`${key}: "after" (${all.after}) must be at least one point below "return" (${all.return}). Nothing grows faster than owners need it to earn, for ever.`);
     if (lender && typeof all.after === 'number' && all.after >= all.earns) errors.push(`${key}: "after" (${all.after}) must be below "earns" (${all.earns}). A lender cannot grow for ever faster than it earns without asking its owners for more money.`);
     rows.push({ key, name: c.name, what: c.what, set, all });
   }
@@ -856,13 +885,13 @@ export function valueCases(figs, assume, cases) {
   const side = (c) => (c.nothing ? 1 : c.room === 0 ? 0 : cost < c.shown ? -1 : 1);
   const place = side(careful) < 0 ? 'below' : side(careful) === 0 ? 'careful' : side(middle) < 0 ? 'lower' : side(middle) === 0 ? 'middle' : side(hopeful) < 0 ? 'upper' : side(hopeful) === 0 ? 'hopeful' : 'above';
   // What an owner needs to earn is the same in every case, so the range leaves it out. One point either way on the middle case shows how much rides on it.
-  const turn = (by) => { const to = round(middle.all.return + by, 2); return to < ASSUME.return.min || to > ASSUME.return.max || middle.all.after > to - 1 ? null : { return: to, ...work({ ...middle.all, return: to }) }; };
+  const turn = (by) => { const to = round(middle.all.return + by, 2); return to < ASSUME.return.min || to > ASSUME.return.max || tooClose(middle.all.after, to) ? null : { return: to, ...work({ ...middle.all, return: to }) }; };
   const swing = middle.nothing ? null : { more: turn(1), less: turn(-1) };
   return {
     errors, warnings, method, unit, cur, perShare, period: end.period, span: spanOf(base, end.period), reported: end.value, priceDate: p.date, priceBasis: p.basis, counted: p.counted, price: p.price, shares: p.shares, marketValue: p.value, cost,
     // What a case comes to rests on the year it starts from, the cash and loans, and the share count. An estimate in any of them makes it one.
     basis: [perShare ? p.basis : null, method === 'business' ? cash?.basis : null, method === 'business' ? debt?.basis : null, end.basis, start.book?.basis].includes('estimate') ? 'estimate' : 'worked',
-    cash: cash ? cash.value : null, debt: debt ? debt.value : null, cases: rows, sens, swing, place, growth: grew, earnsToday: start.earnsToday, assume: { ...assume, method }, sources: [...sources]
+    cash: cash ? cash.value : null, debt: debt ? debt.value : null, cashDate: cash ? cash.period : null, debtDate: debt ? debt.period : null, cases: rows, sens, swing, place, growth: grew, earnsToday: start.earnsToday, assume: { ...assume, method }, sources: [...sources]
   };
 }
 
@@ -911,7 +940,8 @@ export function debtCover(debt, figs) {
   if (!cash) errors.push(`The numbers table needs "cash" (cash and investments on hand) at the balance sheet date${/^\d{4}-\d{2}$/.test(str(d.asOf)) ? `, ${periodName(d.asOf, 'point')}` : ''}.${older ? ` The newest reading before it is from ${periodName(older.period, 'point')}: add the one for the balance sheet date.` : ''}`);
   if (errors.length) return { errors };
   const ops = latest(series(figs, 'cash-ops'));
-  const right = (id) => { const p = ops ? pointAt(series(figs, id), ops.period) : null; return wrongSign(id, p) ? null : p; };
+  const wrong = [];
+  const right = (id) => { const p = ops ? pointAt(series(figs, id), ops.period) : null; if (wrongSign(id, p)) { wrong.push(id); return null; } return p; };
   const capex = right('capex');
   const interest = right('interest-paid');
   // What the business has to spare each year, after its own spending and the interest it paid where the accounts show that apart.
@@ -920,13 +950,13 @@ export function debtCover(debt, figs) {
   const lines = d.lines || 0;
   let owed = 0;
   const rows = [...due].sort((a, b) => a.by.localeCompare(b.by)).map((x) => {
-    owed += x.amount;
+    owed = round(owed + x.amount, 6); // 1.1 and 2.2 come to 3.3, not to a hair more
     const months = monthsApart(d.asOf, x.by);
     const made = yearly === null ? 0 : (yearly * months) / 12;
     const onHand = cash.value + Math.min(0, made); // what is left of today's cash by then
-    const cover = owed <= onHand ? 'cash' : made > 0 && owed <= cash.value + made ? 'business' : owed <= onHand + Math.max(0, made) + lines ? 'lines' : 'new';
+    const cover = owed <= onHand ? 'cash' : made > 0 && owed <= cash.value + made ? 'business' : owed <= onHand + Math.max(0, made) + lines ? 'lines' : yearly === null ? 'unknown' : 'new'; // without what the business produces, nobody can say that it is not enough
     return { by: x.by, amount: x.amount, what: str(x.what), owedByThen: owed, months, made: round(made, 1), onHand: round(onHand, 1), cover };
   });
   const sources = new Set([...list(d.source), ...cash.source, ...(ops ? ops.source : []), ...(capex ? capex.source : []), ...(interest ? interest.source : [])]);
-  return { errors, unit, asOf: d.asOf, other: other ? { amount: other.amount, what: str(other.what) } : null, interest: interest ? interest.value : null, total: owed, cash: cash.value, cashAt: cash.period, cashSource: cash.source, cashBasis: cash.basis === 'estimate' ? 'estimate' : 'reported', yearly, yearlyPeriod: ops ? ops.period : null, capexMissing: !!ops && !capex, burning: yearly !== null && yearly < 0, lines, rows, pinch: rows.find((r) => r.cover !== 'cash') || null, sources: [...sources] };
+  return { errors, unit, asOf: d.asOf, other: other ? { amount: other.amount, what: str(other.what) } : null, interest: interest ? interest.value : null, total: owed, cash: cash.value, cashAt: cash.period, cashSource: cash.source, cashBasis: cash.basis === 'estimate' ? 'estimate' : 'reported', yearly, yearlyPeriod: ops ? ops.period : null, capexMissing: !!ops && !capex, wrong, burning: yearly !== null && yearly < 0, lines, rows, pinch: rows.find((r) => r.cover !== 'cash') || null, sources: [...sources] };
 }

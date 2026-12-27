@@ -38,7 +38,7 @@ The assistant puts figures into a **numbers table**, each with its unit, period 
 - **What the price needs** starts from today's share price and works back. How fast must sales grow, how much of each sale must it keep, and for how long, for that price to be earned? Every assumption is shown with who set it and why. The board also says which assumption the answer leans on most. "What if" cases sit beside the answer without changing it.
 - **What it could be worth** runs the same sum forwards, for three cases: careful, middle and hopeful. Each case says what it assumes and why, and all three are always shown, never one number alone. The map shows how far today's price sits below or above each, how much of the answer rests on years nobody can see, and which assumption matters most. If you say how much room for error you want ("I only act with a quarter to spare"), it shows in which cases the price leaves that. It never suggests an amount.
 - **Profit to cash** follows one year's profit through to the cash that actually arrived, what had to be spent first, what was left, and where it went. Anything not found is left off and named, never guessed. What is left at the end is only called savings when the cash on hand moved by about the same amount. Otherwise the map says what the cash on hand actually did, and that the difference went on something it does not show.
-- **Debt** sets each repayment against what it could be paid with: cash on hand first, then the cash the business produces, then unused bank lines. What is left over needs new borrowing. Debts with no single date to repay by, such as leases, are named beside the loans.
+- **Debt** sets each repayment against what it could be paid with: cash on hand first, then the cash the business produces, then unused bank lines. What is left over needs new borrowing. When the numbers table does not say how much cash the business produces, the map says that is not known and does not guess. Debts with no single date to repay by, such as leases, are named beside the loans.
 - **Lines that test themselves.** A thing worth watching gets a line, such as "profit below Rs 120 crore, two quarters running". Every time the numbers change, the board marks it clear, close, crossed or not enough data. A missing quarter is never counted as a pass. The board says whether you or the assistant set each line. Your own lines stay as you set them. A crossed line is reported as a fact; what to do about it is up to you.
 - **New documents.** The board can watch the page where a company posts its results and tell you and the assistant when something new appears. It watches only while it is open.
 - **Numbers** (a button on the board) shows every figure behind the sums, with its period and the document it came from, and every assumption, with who set it and why.
@@ -52,10 +52,20 @@ Two more maps come from records the board keeps. The assistant finds what was sa
 | Promises kept | Does management do what it says it will, when it says it will? |
 | Outside forces | What outside its control helps or hurts it, and where? |
 
-- **Promises kept** lists what management said it would do by a date, and how each one stands: kept on time, kept late, pushed back, not kept, dropped, not due yet, just fallen due, or date passed with no word found. Each is judged by the date first given, however often it was moved, and one that was pushed back stays pushed back when its new date passes too. A promise about a number is settled by the numbers table: by reported figures only, and nothing the assistant records can overrule it or stand in for it. When the figure for the promised date is missing, the board says so and does not guess. The board says when there are too few to judge anyone by, and when a promise was taken off the record.
+- **Promises kept** lists what management said it would do by a date, and how each one stands: kept on time, kept late, pushed back, not kept, dropped, not due yet, just fallen due, or date passed with no word found, which is a question still open and not a miss. Each is judged by the date first given, however often it was moved, and one that was pushed back stays pushed back when its new date passes too. A promise about a number is settled by the numbers table: by reported figures only, and nothing the assistant records can overrule it or stand in for it. When the figure for the promised date is missing, the board says so and does not guess. What they gave up is shown as given up, with the figure beside it. The board says when there are too few to judge anyone by, and a promise taken off the record keeps a box of its own, with the reason given.
 - **Outside forces** covers interest rates, currency, tariffs, regulation, subsidies and the like. Each one is tied to the exact boxes and links it touches, and those carry a small label ("Tariffs: hurts") on their own maps. It says what is happening now, never what will happen.
 
 It is all for understanding a business. It never tells you to buy or sell, and never gives a price target or a forecast. What a share could be worth is only ever a range over three cases, with everything each one assumes beside it.
+
+## What's new in 0.4.1
+
+Fixes from a fresh review of 0.4.0:
+
+- **Claude Code and Codex side by side**: only a newer copy takes over a whiteboard that is running, and it brings the board back with it. Two different versions used to shut down each other's.
+- **Promises kept**: a missing figure is never taken as a miss, what management gave up is shown as given up, and a promise taken off the record keeps a box with the reason.
+- **What the price needs**: when no growth is needed, the map also says what growth is still assumed afterwards.
+- **Profit to cash and Debt**: each link carries only its own share of the money, and what is not known is said to be not known.
+- **Saved boards** with a share price but no share count open again.
 
 ## What's new in 0.4
 
@@ -125,7 +135,9 @@ claude plugin marketplace update investor-whiteboard
 claude plugin update investor-whiteboard@investor-whiteboard
 ```
 
-These two are for Claude Code. An older whiteboard that is still running is replaced by the new one the next time the assistant uses it.
+These two are for Claude Code. When the new copy finds an older whiteboard still running, it takes its place and puts the same board back on the wall. A page that is open then loads itself again (one from 0.4.0 or before has to be reloaded by hand, once).
+
+If you use both Claude Code and Codex, update both. They share one whiteboard, and a copy from 0.4.0 or before closes a newer one whenever it finds it running.
 
 To remove it:
 
@@ -239,7 +251,7 @@ It does not record what you own or anything about your money.
 npm test
 ```
 
-runs the checks: map rules, edits and versions, evidence checks, reconciliation, protection for your views and lines, the numbers table, lines being watched, profit to cash, what the price needs (each answer is fed back into the sum to confirm it gives today's price), the three cases (checked against the same sum done the long way, year by year), how promises are judged, outside forces, debt, every fault two audits of the sums and wording found (one test for each), boards saved by an earlier version, watching pages, layout, the server, chat and memory. Every figure in the tests belongs to a made-up company. To watch that company being drawn (it is not saved or remembered):
+runs the checks: map rules, edits and versions, evidence checks, reconciliation, protection for your views and lines, the numbers table, lines being watched, profit to cash, what the price needs (each answer is fed back into the sum to confirm it gives today's price), the three cases (checked against the same sum done the long way, year by year), how promises are judged, outside forces, debt, every fault two audits and a fresh review found (one test for each), two copies of the tool sharing one whiteboard, boards saved by an earlier version, watching pages, layout, the server, chat and memory. Every figure in the tests belongs to a made-up company. To watch that company being drawn (it is not saved or remembered):
 
 ```bash
 npm run demo

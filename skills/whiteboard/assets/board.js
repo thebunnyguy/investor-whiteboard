@@ -43,7 +43,7 @@ const who = () => S.agentName || 'your assistant';
 async function fetchState() {
   const d = await (await fetch('/api/state', { cache: 'no-store' })).json();
   S.kinds = d.kinds; S.edgeKinds = d.edgeKinds; S.basis = d.basis; S.baseMaps = d.baseMaps;
-  S.page = d.page; S.sourceTypes = d.sourceTypes; S.standings = d.standings; S.promiseStates = d.promiseStates;
+  S.page = d.page; S.boot = d.boot; S.copy = d.build; S.sourceTypes = d.sourceTypes; S.standings = d.standings; S.promiseStates = d.promiseStates;
   return d;
 }
 
@@ -89,6 +89,22 @@ function markSeen(id) {
 }
 /** What the last change to a map touched, if the reader hasn't looked at it yet. */
 const freshChange = (m) => (m && S.board.done && m.changed && m.changed.at > (S.seen[m.id] || '') ? m.changed : null);
+
+/**
+ * A newer copy of the whiteboard has taken over, and its page may not be this one. So the page itself is loaded again, once, and comes back
+ * to the same map with whatever was being typed.
+ */
+function comeBack() {
+  try { sessionStorage.setItem('whiteboard-back', JSON.stringify({ board: S.board ? S.board.id : null, map: S.mapId, asking: $('ask-input').value })); } catch { /* private window: it comes back to the first map */ }
+  location.reload();
+}
+function backWhereItWas() {
+  let was = null;
+  try { was = JSON.parse(sessionStorage.getItem('whiteboard-back') || 'null'); sessionStorage.removeItem('whiteboard-back'); } catch { return; }
+  if (!was) return;
+  if (was.asking) $('ask-input').value = was.asking;
+  if (S.board && S.board.id === was.board && was.map !== S.mapId && S.board.maps.some((m) => m.id === was.map)) openMap(was.map, false);
+}
 
 function setBoard(d) {
   S.board = d.board; S.agentName = d.agentName; S.seq = d.seq;
@@ -179,7 +195,11 @@ function redraw(focusNote) {
 function listen() {
   const es = new EventSource('/api/events');
   const on = (name, fn) => es.addEventListener(name, (ev) => fn(JSON.parse(ev.data)));
-  on('hello', (d) => { if (d.seq !== S.seq) resync(); });
+  on('hello', (d) => {
+    if (S.copy && d.build && d.build !== S.copy) return comeBack();
+    // Another run of the server knows nothing of what this page was told, and has its own key for questions. So everything is read again.
+    return d.boot !== S.boot || d.seq !== S.seq ? resync() : undefined;
+  });
   on('board', setBoard);
   on('agent', (d) => { S.seq = d.seq; S.agentName = d.agentName; status(); });
   on('status', (d) => { S.seq = d.seq; if (S.board) { S.board.status = d.status; status(); } });
@@ -737,21 +757,28 @@ function setCam(cam, glide) {
 
 // The part of the window the map can use. The title sits top left, so the map goes either
 // beside it or under it, whichever lets it be drawn larger.
-function frame(b, glide, maxZoom = 1.1, readable = false, first = null) {
+/** The part of the window this stretch of the map can have, and how large it comes out there. `card` is the walk-through's, or one being measured in its place. */
+function roomFor(b, card = $('walk')) {
   const W = innerWidth;
   const H = innerHeight;
   const w = Math.max(b.x1 - b.x0, 1);
   const h = Math.max(b.y1 - b.y0, 1);
-  const right = !$('panel').hidden && W > 900 ? $('panel').offsetWidth + 24 : 30;
+  const beside = !!S.walk && card.classList.contains('is-beside');
+  const right = beside ? W - card.getBoundingClientRect().left + 24 : !$('panel').hidden && W > 900 ? $('panel').offsetWidth + 24 : 30;
   // Whatever sits along the bottom edge (the walk, or the status and tools, which stack on a narrow window) is kept clear.
-  const bottom = S.walk ? $('walk').offsetHeight + 44 : Math.max(104, H - document.querySelector('.foot').getBoundingClientRect().top + 14);
+  const bottom = beside ? 34 : S.walk ? card.offsetHeight + 44 : Math.max(104, H - document.querySelector('.foot').getBoundingClientRect().top + 14);
   const title = $('title').getBoundingClientRect();
   const tabsBottom = $('tabs').getBoundingClientRect().bottom;
-  const beside = { l: title.right + 34, t: tabsBottom + 26 };
+  const next = { l: title.right + 34, t: tabsBottom + 26 };
   const under = { l: 34, t: Math.max(title.bottom, tabsBottom) + 20 };
   const zoomFor = (a) => Math.min((W - a.l - right) / w, (H - a.t - bottom) / h);
-  const a = W > 900 && zoomFor(beside) >= zoomFor(under) ? beside : under;
-  let z = clamp(zoomFor(a), 0.22, maxZoom);
+  const a = W > 900 && zoomFor(next) >= zoomFor(under) ? next : under;
+  return { W, H, w, h, right, bottom, a, zoom: zoomFor(a) };
+}
+
+function frame(b, glide, maxZoom = 1.1, readable = false, first = null) {
+  const { W, H, w, h, right, bottom, a, zoom } = roomFor(b);
+  let z = clamp(zoom, 0.22, maxZoom);
   let x = a.l + (W - a.l - right - w * z) / 2 - b.x0 * z;
   let y = a.t + (H - a.t - bottom - h * z) / 2 - b.y0 * z;
   // In a small window a whole map would be too small to read. It then opens at a readable size
@@ -1199,7 +1226,7 @@ function numbersPanel() {
     for (const r of f.rows) {
       const row = el('div', 'row');
       const titles = r.source.map((id) => S.board.sources.find((x) => x.id === id)).filter(Boolean).map((x) => x.title).join('; ');
-      row.append(el('p', 'moved', `${r.value}`), el('small', '', [r.when, r.basis === 'estimate' ? `an estimate: ${r.note}` : titles, r.was ? `before it was restated: ${r.was}` : ''].filter(Boolean).join('. ')));
+      row.append(el('p', 'moved', `${r.value}`), el('small', '', [r.when, r.basis === 'estimate' ? `an estimate: ${r.note}` : titles, r.basis !== 'estimate' && r.note ? r.note.replace(/\.$/, '') : '', r.was ? `before it was restated: ${r.was}` : ''].filter(Boolean).join('. ')));
       rows.append(row);
     }
     s.append(rows);
@@ -1514,7 +1541,38 @@ function startWalk() {
   $('walk').hidden = false;
   $('walk-start').hidden = true;
   askChrome();
+  placeWalk();
   stepWalk(0);
+}
+
+/** What a step is about, with some of the map around it for bearings, and the box it names first. */
+function around(st) {
+  const b = boundsOf(Object.fromEntries(st.focus.map((id) => [id, V.pos[id]])));
+  const lead = st.focus.find((id) => V.pos[id]);
+  return { b: { x0: b.x0 - 150, y0: b.y0 - 90, x1: b.x1 + 150, y1: b.y1 + 90 }, lead: lead ? boundsOf({ [lead]: V.pos[lead] }) : null };
+}
+/**
+ * In a window that is wide but short, the card under the map takes the height the map needs. Then it stands beside the map, if that leaves
+ * the step that is hardest to fit any larger. It is decided once for the whole walk, so the buttons stay where they are from step to step.
+ */
+function placeWalk() {
+  const card = $('walk');
+  card.classList.remove('is-beside');
+  if (innerWidth <= 900 || innerHeight > 760) return;
+  const trial = card.cloneNode(true); // measured out of sight, so nothing flickers and nothing is read aloud
+  trial.removeAttribute('aria-live');
+  trial.setAttribute('aria-hidden', 'true');
+  trial.style.visibility = 'hidden';
+  document.body.append(trial);
+  const smallest = () => Math.min(...V.map.walkthrough.map((st) => {
+    trial.querySelector('h3').textContent = st.title;
+    trial.querySelector('p').textContent = st.text;
+    return roomFor(around(st).b, trial).zoom;
+  }));
+  const under = smallest();
+  trial.classList.add('is-beside');
+  card.classList.toggle('is-beside', smallest() > under);
+  trial.remove();
 }
 
 function stepWalk(i) {
@@ -1529,11 +1587,10 @@ function stepWalk(i) {
   $('walk-next').textContent = S.walk.i === steps.length - 1 ? 'Finish' : 'Next';
   $('walk-dots').replaceChildren(...steps.map((_, k) => el('i', k === S.walk.i ? 'is-on' : k < S.walk.i ? 'is-past' : '')));
   lit();
-  // The view moves in on what this step is about, with some of the map around it for bearings.
-  const b = boundsOf(Object.fromEntries(st.focus.map((id) => [id, V.pos[id]])));
-  // On a small window a step with many boxes would shrink them past reading. It then opens at a readable size, with the box the step names first in view.
-  const lead = st.focus.find((id) => V.pos[id]);
-  frame({ x0: b.x0 - 150, y0: b.y0 - 90, x1: b.x1 + 150, y1: b.y1 + 90 }, true, 1.05, true, lead ? boundsOf({ [lead]: V.pos[lead] }) : null);
+  // The view moves in on what this step is about. On a small window a step with many boxes would shrink them past reading. It then opens at a
+  // readable size, with the box the step names first in view.
+  const { b, lead } = around(st);
+  frame(b, true, 1.05, true, lead);
 }
 
 function endWalk(quiet) {
@@ -1587,7 +1644,7 @@ addEventListener('keydown', (ev) => {
   } else if (ev.key === 'f') fit(true);
   else if (ev.key === 'w') startWalk();
 });
-addEventListener('resize', () => { if (S.walk) stepWalk(S.walk.i); else fit(false, true); });
+addEventListener('resize', () => { if (S.walk) { placeWalk(); stepWalk(S.walk.i); } else fit(false, true); });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return finishBuild();
   // Back on the page: draw the map that arrived while it was out of view.
@@ -1595,4 +1652,4 @@ document.addEventListener('visibilitychange', () => {
   return undefined;
 });
 
-fetchState().then((d) => { setBoard(d); listen(); }).catch(() => { $('status').textContent = 'The whiteboard server is not answering. Ask your assistant to open the whiteboard again.'; });
+fetchState().then((d) => { setBoard(d); backWhereItWas(); listen(); }).catch(() => { $('status').textContent = 'The whiteboard server is not answering. Ask your assistant to open the whiteboard again.'; });

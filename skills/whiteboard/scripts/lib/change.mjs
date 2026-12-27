@@ -6,7 +6,7 @@ import { TOOL_DRAW } from './draw.mjs';
 import { FORCE_STALE, forceMoved, forceRows, planForces } from './forces.mjs';
 import { LIMITS, TOOL_FROM, TOOL_MAPS, VIEW_STANDINGS, checkMap, given, heldViews, isId, list, str, toAgentMap } from './model.mjs';
 import { planPromises, promiseMoved, promiseMoves, promiseRows, tally } from './promises.mjs';
-import { LINE_STATES, auditNumbers, checkNumbers, lineWords, mergeNumbers, monthsApart, latest as newestOf, periodName, series, spanOf, testLine, withUnit } from './sums.mjs';
+import { LINE_STATES, auditNumbers, checkNumbers, lineWords, mergeNumbers, monthsApart, latest as newestOf, periodName, pointAt, series, spanOf, testLine, withUnit } from './sums.mjs';
 import { cap, count, joinAnd } from './words.mjs';
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -239,8 +239,11 @@ export function runChecks(board, today = new Date()) {
     else if (t.state === 'short') add('line', at[0], `"${name}" cannot be tested yet. ${t.text}`, at[1]);
     else if (t.due) add('old', at[0], `"${name}": ${t.text}`, at[1]);
     // The box and the numbers table must tell the same story.
-    const shown = node && node.value ? numberIn(node.value) : null;
-    if (shown !== null && t.latest && Math.abs(shown - t.latest.value) > Math.max(0.5, Math.abs(t.latest.value) * 0.01)) add('conflict', l.map, `"${node.label}" shows ${node.value}, but the newest reading in the numbers table is ${withUnit(t.latest.value, s.unit)} (${periodName(t.latest.period, s.every)}). Change the box to match.`, node.id);
+    // It may show the newest reading, or the one the line goes by: for a run of years, that is the last financial year.
+    const shown = node && node.value && s ? inUnit(node, s.unit) : null;
+    const newest = newestOf(s);
+    const same = (x) => !!x && Math.abs(shown - x.value) <= Math.max(0.5, Math.abs(x.value) * 0.01);
+    if (shown !== null && t.latest && !same(t.latest) && !same(newest)) add('conflict', l.map, `"${node.label}" shows ${node.value}, but the newest reading in the numbers table is ${withUnit(newest.value, s.unit)} (${periodName(newest.period, spanOf(s, newest.period))}). Change the box to match.`, node.id);
   }
   // What management promised: how the record stands, and any date that passed without a word.
   const promises = promiseRows(board, today);
@@ -282,7 +285,11 @@ export function runChecks(board, today = new Date()) {
   // The Debt map and the numbers table must not tell two stories about how much it owes.
   if (board.debt && board.maps.some((m) => m.tool === 'debt')) {
     const s = series(board.figures, 'debt');
-    const table = newestOf(s);
+    // Both are set side by side as they stood on the same day. A newer figure, or only an older one, is a different matter, and is said as that.
+    const newest = newestOf(s);
+    const table = pointAt(s, str(board.debt.asOf));
+    if (newest && newest.period.slice(0, 7) > str(board.debt.asOf)) add('old', 'debt', `The Debt map is as of ${periodName(str(board.debt.asOf), 'point')}. The numbers table has a newer figure for its loans: ${withUnit(newest.value, s.unit)} (${periodName(newest.period, 'point')}). Bring the Debt map up to that balance sheet.`, 'owed');
+    else if (newest && !table) add('old', 'debt', `The Debt map is as of ${periodName(str(board.debt.asOf), 'point')}, but the newest figure for its loans in the numbers table is from ${periodName(newest.period, 'point')}. The price maps use that older figure. Put the newer one in with: numbers -`, 'owed');
     // What it owes with no single repayment date (lease debts, say) is given beside the loans, and counts here.
     const owed = list(board.debt.due).reduce((t, x) => t + (typeof x.amount === 'number' ? x.amount : 0), 0) + (typeof board.debt.other?.amount === 'number' ? board.debt.other.amount : 0);
     if (table && s.unit === board.debt.unit && Math.abs(owed - table.value) > Math.max(owed, table.value) * 0.03) add('conflict', 'debt', owed < table.value
@@ -355,10 +362,13 @@ export function pushVersion(versions, v) {
   return versions.at(-1);
 }
 
-/** Which version an undo goes back to. Undoing twice goes back two changes, not back and forth. */
-export function undoTarget(versions, mapId) {
+/**
+ * Which version an undo goes back to. Undoing twice goes back two changes, not back and forth. `skip` holds the numbers of changes that
+ * turned out to have nothing to take back, such as the investor's own view being added: it stays, whatever is undone.
+ */
+export function undoTarget(versions, mapId, skip = new Set()) {
   // A map the whiteboard redrew only because another one changed is not the change to undo.
-  const cur = versions.filter((v) => (mapId ? v.mapId === mapId : v.action !== 'follow')).at(-1);
+  const cur = versions.filter((v) => !skip.has(v.n) && (mapId ? v.mapId === mapId : v.action !== 'follow')).at(-1);
   if (!cur) return { error: mapId ? `The "${mapId}" map has not been drawn, so there is nothing to undo.` : 'Nothing has been drawn yet, so there is nothing to undo.' };
   const target = versions.filter((v) => v.mapId === cur.mapId && v.n < cur.ref).at(-1);
   if (!target) return { error: `The ${cur.title} map has no earlier version to go back to.` };
@@ -367,9 +377,20 @@ export function undoTarget(versions, mapId) {
 
 // ---- Reconciling new documents with the board ---------------------------------------------------
 
-const numberIn = (v) => { const m = String(v || '').replace(/,/g, '').match(/-?\d+(\.\d+)?/); return m ? Number(m[0]) : null; };
-/** A figure that moved by a tenth or more counts as material even when nobody flagged it. */
-const bigMove = (was, now) => { const a = numberIn(was); const b = numberIn(now); return a !== null && b !== null && shape(was) === shape(now) && a !== 0 && Math.abs(b - a) / Math.abs(a) >= 0.1; };
+/** The first number in a value, with its sign: "minus Rs 50 crore", "a loss of 50" and "(50)" are all below zero. */
+const BELOW = /^\s*[-\u2212\u2013]|\bminus\b|\bloss(es)? of\b|\ba loss\b|\b(down|fell|shrank|a fall of)\b(?! (to|from)\b)|\(\s*[^\d()]*[\d,.]+\s*\)/i;
+const numberIn = (v) => { const t = String(v || '').replace(/,/g, ''); const m = t.match(/-?\d+(\.\d+)?/); return !m ? null : BELOW.test(t.slice(0, m.index + m[0].length + 1)) ? -Math.abs(Number(m[0])) : Number(m[0]); };
+const SCALE = { thousand: 1e3, lakh: 1e5, million: 1e6, mn: 1e6, crore: 1e7, cr: 1e7, billion: 1e9, bn: 1e9, trillion: 1e12, tn: 1e12 };
+const scaleOf = (t) => { const m = String(t).toLowerCase().match(/\b(thousand|lakh|million|mn|crore|cr|billion|bn|trillion|tn)\b( (crore|cr)\b)?/); return m ? SCALE[m[1]] * (m[3] ? SCALE.crore : 1) : null; }; // "lakh crore" is a lakh of crores
+/** The number a box shows, in the unit of a series: "$11.5 billion" beside readings in "$ million" is 11,500. A box called a loss shows one without saying minus. */
+const inUnit = (node, unit) => {
+  const n = numberIn(node.value);
+  const [has, wants] = [scaleOf(node.value), scaleOf(unit)];
+  return n === null ? null : (/\bloss\b/i.test(node.label) && !/\bprofit\b/i.test(node.label) ? -Math.abs(n) : n) * (has && wants ? has / wants : 1);
+};
+const unsigned = (v) => shape(String(v || '').replace(/^\s*[-\u2212]|\bminus\b|\b(a )?loss of\b/gi, ' ').trim());
+/** A figure that moved by a tenth or more counts as material even when nobody flagged it. So does a profit that turned into a loss. */
+const bigMove = (was, now) => { const a = numberIn(was); const b = numberIn(now); return a !== null && b !== null && unsigned(was) === unsigned(now) && a !== 0 && Math.abs(b - a) / Math.abs(a) >= 0.1; };
 
 /**
  * Works out what a new document changes, without touching the board. The assistant says, box by
